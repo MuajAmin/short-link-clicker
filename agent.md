@@ -1,70 +1,63 @@
 # AGENT.MD — Architecture, Networking & Operations Guide
 
 > **Target Audience:** AI Coding Agents & Engineers maintaining or extending this codebase.
-> **Project:** `shrtslug.biz` Shortlink Expander (`short-link-clicker`)
+> **Project:** `gplinks.co` Shortlink Expander (`short-link-clicker`)
 > **GitHub Repository:** `git@github.com:MuajAmin/short-link-clicker.git`
 
 ---
 
 ## 1. Executive Summary & Objective
 
-This project automates the resolution of multi-step, countdown-protected, ad-heavy shortlinks (such as `shrtslug.biz`) to reliably extract their true destination URLs (e.g., Telegram channels, direct download links).
+This project automates the complete end-to-end resolution of multi-step, countdown-protected, ad-heavy shortlinks from `gplinks.co` / `gplinks.com` to reliably extract their true destination URLs (e.g. `https://videohost-edge.muajamin2021.workers.dev/`).
 
 ### Key Architecture Components
 - **Runtime:** Node.js (v18+)
 - **Browser Automation:** `puppeteer-real-browser` with `rebrowser-puppeteer-core` (anti-CDP detection patch).
 - **Virtual Display:** `Xvfb` (X Virtual Frame Buffer, 1920x1080x24) for native headful desktop emulation.
-- **Bypass Capabilities:** Automatic Cloudflare Turnstile resolution, 10s progress bar synchronization, and multi-hop form chain navigation.
+- **Bypass Capabilities:** Subscription gate bypass (`?skip_sub=1`), publisher blog multi-step countdown handling (Steps 1..3 via DOM), and Cloudflare Turnstile automated solving.
 
 ---
 
-## 2. Multi-Hop Redirect Flow Architecture
+## 2. Multi-Phase Redirect Flow Architecture
 
-Shortened links from `shrtslug.biz` do not redirect directly via standard HTTP 301/302 headers. Instead, they require navigating through a sequence of 4 to 6 intermediate ad/cloaking pages (SafeLink/SFB engine):
+Shortened links from `gplinks.co` do not redirect directly via standard HTTP 301/302 headers. Instead, they require navigating through a sequence of intermediate gate pages, publisher blogs, and final verification:
 
 ```mermaid
 graph TD
-    A["Input URL: https://shrtslug.biz/94SDz"] --> B["Hop 1: shrtslug.biz Landing"]
-    B -->|"Submit Free CTA (.sfb-cta-free)"| C["Hop 2: technons.com (Article 1)"]
-    C -->|"Click Start + Solve Cloudflare Turnstile"| D["Submit Verify API (POST /api-endpoint/verify)"]
-    D -->|"speed_token + next_page"| E["Hop 3: tournguide.com (Article 2)"]
-    E -->|"Click Start + 10s Progress Bar Timer"| F["Submit Verify API (POST /api-endpoint/verify)"]
-    F -->|"speed_token + next_page"| G["Hop 4: dailyjobposting.xyz (Article 3)"]
-    G -->|"Click Start + Progress Bar Timer"| H["Submit Verify API (POST /api-endpoint/verify)"]
-    H -->|"speed_token + next_page"| I["Hop 5: financefernly.com (Article 4)"]
-    I -->|"Click Start + Progress Bar Timer"| J["Submit Verify API (POST /api-endpoint/verify)"]
-    J -->|"Extract { final: 'https://t.me/freejinis' }"| K["Final Destination: https://t.me/freejinis"]
+    A["Input URL: https://gplinks.co/GKfz3ncd"] --> B["Phase 1: Gate Bypass (?skip_sub=1)"]
+    B -->|"302 Redirect Chain"| C["Publisher Article (aquaguardservices.co.in)"]
+    C -->|"Step 1: 15s Timer -> VERIFY -> CONTINUE"| D["Publisher Step 2"]
+    D -->|"Step 2: 15s Timer -> VERIFY -> CONTINUE"| E["Publisher Step 3"]
+    E -->|"Step 3: 15s Timer -> VERIFY -> CONTINUE"| F["Phase 3: GPLinks Final Verification"]
+    F -->|"Solve Turnstile + Wait 3s Timer"| G["Click 'Get Link' + Submit #go-link Form"]
+    G -->|"AJAX / Navigation"| H["Final Destination URL"]
 ```
 
 ---
 
-## 3. Engineering Challenges & Solutions
+## 3. Engineering Insights & Solutions
 
-### A. Bright Data Scraping Browser Limitation
-- **Discovery**: Bright Data's Scraping Browser explicitly blocks `technons.com` across all proxies:
-  `Protocol error (Page.navigate): Access denied: technons.com is classified as Streaming Media and blocked by Bright Data as it might breach Bright Data usage policy.`
-- **Resolution**: Transitioned to local Chromium execution via `Xvfb`. This allows direct, unrestricted outbound access on ports 80/443 without external proxy policy blocks.
+### A. Phase 1 Gate Bypass
+- Navigating directly to `${shortlinkUrl}?skip_sub=1` bypasses the user-interaction requirement and immediately triggers the 302 redirect chain to the publisher article.
 
-### B. Cloudflare Turnstile Bypass
-- **The Challenge**: Turnstile actively checks for CDP leaks (`Runtime.enable`, modified Error stacks, `cdc_` properties), resulting in `Verification failed` under standard headless automation.
-- **Resolution**: Integrated `puppeteer-real-browser`, which utilizes `rebrowser-puppeteer-core`. This eliminates CDP leakage and presents a genuine desktop browser profile to Cloudflare, resolving Turnstile automatically in 1–4 seconds.
+### B. Natural DOM Flow vs REST Bypasses
+- Simulating natural clicks on the publisher's `.gpf-btn--verify` and `.gpf-btn--continue` buttons allows the WordPress `gplinks-flow` script to handle impression beacons and navigation (`window.location.href`) legitimately.
+- This preserves the genuine publisher `Referer` and session cookies, preventing anti-bot flags like `error_code=ip_changed` or `error_code=session_expired`.
 
-### C. Server-Side Timer Validation
-- **The Challenge**: The server returns `{"status":"error","data":"Time Verification failed, please refresh this page and try again."}` if the verify form is submitted prematurely.
-- **Resolution**:
-  1. Synchronized with the inline `.progress-done` element until it reaches 100%.
-  2. Enforced a minimum 12-second floor per page before posting verification data.
-  3. Computed and transmitted the exact `time_spent` parameter relative to the page initialization timestamp.
+### C. Cloudflare Turnstile Bypass
+- Turnstile is resolved in 2–4 seconds using `puppeteer-real-browser` + `rebrowser-puppeteer-core`, which injects the token into `input[name="cf-turnstile-response"]`. Once `btnDisabled === false` and `tokenLen > 50`, the script triggers `a.get-link` and `#go-link` submit.
 
 ---
 
 ## 4. Project Files & Structure
 
-- **`expandShrtslug.js`**: Core module containing the multi-hop resolution loop, Turnstile solver, timer synchronizer, and verify form submission logic.
+- **`expandGplinks.js`**: Core module containing the 3-phase resolution loop, gate bypass, publisher countdown handler, and Turnstile solver.
 - **`script.js`**: CLI entrypoint with clean unix-friendly output (destination URL only on `stdout`) and optional `--debug` flag.
-- **`package.json`**: Dependency definitions (`puppeteer-real-browser`, `playwright-core`, etc.).
+- **`worker.js`**: 24/7 background daemon with configurable delay intervals, statistics tracking, and Telegram alerts.
+- **`links.txt`**: Active shortlink target list.
+- **`proxies.txt`**: Optional proxy rotation configuration.
+- **`package.json`**: Dependency and script definitions.
 - **`README.md`**: User-facing installation and usage documentation.
-- **`.gitignore`**: Excludes secrets (`.env`), screenshots, logs, and `node_modules`.
 
 ---
 
@@ -72,24 +65,24 @@ graph TD
 
 ### Basic CLI Usage
 ```bash
-node script.js https://shrtslug.biz/94SDz
+node script.js https://gplinks.co/GKfz3ncd
 ```
 *Output:*
 ```text
-https://t.me/freejinis
+https://videohost-edge.muajamin2021.workers.dev/
 ```
 
 ### Verbose Debug Mode
 ```bash
-node script.js https://shrtslug.biz/94SDz --debug
+node script.js https://gplinks.co/GKfz3ncd --debug
 ```
 
 ### Programmatic Usage
 ```javascript
-const { expandShrtslug } = require('./expandShrtslug');
+const { expandGplinks } = require('./expandGplinks');
 
 (async () => {
-  const finalUrl = await expandShrtslug('https://shrtslug.biz/94SDz');
+  const finalUrl = await expandGplinks('https://gplinks.co/GKfz3ncd');
   console.log('Final URL:', finalUrl);
 })();
 ```
@@ -98,5 +91,5 @@ const { expandShrtslug } = require('./expandShrtslug');
 
 ## 6. Maintenance Rules
 
-1. **Keep Secrets Out of Version Control**: Ensure `.env` is never committed.
-2. **Preserve Clean Output**: `stdout` must remain reserved strictly for the destination URL in non-debug mode.
+1. **Preserve Clean Output**: `stdout` must remain reserved strictly for the destination URL in non-debug mode.
+2. **Handle IP Cooldowns**: Ensure intervals between requests from the same IP are at least 60 seconds.

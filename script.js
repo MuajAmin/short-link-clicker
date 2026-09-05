@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-const { expandShrtslug } = require('./expandShrtslug');
+const { expandGplinks } = require('./expandGplinks');
 
 (async () => {
   const args = process.argv.slice(2);
@@ -7,13 +7,13 @@ const { expandShrtslug } = require('./expandShrtslug');
   const urlArg = args.find((arg) => !arg.startsWith('-'));
 
   if (!urlArg) {
-    console.error('Usage: node script.js <shrtslug-url> [--debug]');
-    console.error('Example: node script.js https://shrtslug.biz/xxxxx');
+    console.error('Usage: node script.js <gplinks-url> [--debug]');
+    console.error('Example: node script.js https://gplinks.co/GKfz3ncd');
     process.exit(1);
   }
 
   try {
-    const finalUrl = await expandShrtslug(urlArg, { debug });
+    const finalUrl = await expandGplinks(urlArg, { debug });
     // On success, print only the final URL
     console.log(finalUrl);
     process.exit(0);

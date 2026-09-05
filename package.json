@@ -1,11 +1,16 @@
 {
-  "name": "shrtslug-expander",
+  "name": "gplinks-expander",
   "version": "1.0.0",
-  "description": "Production-ready shrtslug.biz shortlink expander using Bright Data Browser API and Playwright",
-  "main": "expandShrtslug.js",
+  "description": "Production-ready GPLinks shortlink expander using puppeteer-real-browser",
+  "main": "expandGplinks.js",
   "type": "commonjs",
   "scripts": {
-    "start": "node expandShrtslug.js"
+    "start": "node script.js",
+    "worker": "node worker.js",
+    "worker:debug": "DEBUG=1 node worker.js",
+    "pm2:start": "bash start.sh",
+    "pm2:stop": "pm2 stop autoclicker",
+    "pm2:logs": "pm2 logs autoclicker"
   },
   "dependencies": {
     "playwright-core": "^1.49.1",

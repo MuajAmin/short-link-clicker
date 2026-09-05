@@ -1,0 +1,3 @@
+# Add your shortlinks below, one per line
+# Lines starting with # are comments and will be skipped
+https://gplinks.co/GKfz3ncd

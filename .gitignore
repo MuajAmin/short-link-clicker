@@ -3,3 +3,7 @@ node_modules/
 debug_screenshots/
 *.log
 test_connection.js
+earnings.log
+logs/
+*.sh
+proxies.txt
