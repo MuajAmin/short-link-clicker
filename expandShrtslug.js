@@ -11,7 +11,7 @@ const fs = require('fs');
 const path = require('path');
 
 // ----------------------------------------------------------------------------
-// 0. Automatically Load .env (No external dependencies needed)
+// 0. Automatically Load .env
 // ----------------------------------------------------------------------------
 function loadEnv() {
   const envPath = path.join(process.cwd(), '.env');
@@ -71,9 +71,9 @@ async function humanClick(page, locator) {
       await page.mouse.move(targetX, targetY, { steps: 10 + Math.floor(Math.random() * 6) });
       await randomDelay(200, 400);
     }
-    await locator.click();
+    await locator.click({ timeout: 5000 });
   } catch {
-    await locator.click({ force: true });
+    await locator.click({ force: true, timeout: 5000 }).catch(() => {});
   }
 }
 
@@ -89,16 +89,25 @@ function isValidDestinationUrl(candidateUrl, originUrl) {
     const parsed = new URL(trimmed);
     const originHost = originUrl ? new URL(originUrl).hostname.toLowerCase() : '';
     const candHost = parsed.hostname.toLowerCase();
+    const pathname = parsed.pathname.toLowerCase();
 
-    if (candHost.includes('shrtslug.biz') || (originHost && candHost === originHost)) {
+    // Reject static asset files (fonts, images, stylesheets, scripts)
+    if (/\.(woff2?|ttf|eot|otf|css|js|png|jpe?g|gif|svg|ico|webp|mp4|webm)$/i.test(pathname)) {
       return false;
     }
 
+    // Must not be the shortener domain
+    if (candHost.includes('shrtslug.biz') || candHost.includes('shrtfly.com') || (originHost && candHost === originHost)) {
+      return false;
+    }
+
+    // Ignore known trackers, ads, CDNs and font services
     const ignoredDomains = [
       'google', 'doubleclick', 'googlesyndication', 'googletagmanager',
       'google-analytics', 'clarity.ms', 'facebook.com', 'adservice',
       'popads', 'monetag', 'adnxs', 'criteo', 'cloudflare.com',
-      'jsdelivr.net', 'bootstrapcdn.com', 'fonts.googleapis.com', 'recaptcha'
+      'jsdelivr.net', 'bootstrapcdn.com', 'fonts.googleapis.com', 'fonts.gstatic.com',
+      'recaptcha', 'rtmark.net', 'wingsmob.com'
     ];
 
     if (ignoredDomains.some((d) => candHost.includes(d))) {
@@ -114,6 +123,7 @@ function isValidDestinationUrl(candidateUrl, originUrl) {
 function extractUrlFromJson(data, originUrl) {
   if (!data || typeof data !== 'object') return null;
 
+  // Direct priority keys
   const priorityKeys = [
     'final', 'final_url', 'destination', 'target', 'target_url',
     'url', 'redirect', 'link', 'download_url', 'result', 'next_url'
@@ -123,6 +133,12 @@ function extractUrlFromJson(data, originUrl) {
     if (data[key] && typeof data[key] === 'string' && isValidDestinationUrl(data[key], originUrl)) {
       return data[key];
     }
+  }
+
+  // Nested in data object (e.g. data.data.final)
+  if (data.data && typeof data.data === 'object') {
+    const nested = extractUrlFromJson(data.data, originUrl);
+    if (nested) return nested;
   }
 
   for (const [key, val] of Object.entries(data)) {
@@ -180,7 +196,7 @@ async function takeDebugScreenshot(page, filename, debug) {
 async function solveCaptchaIfPresent(client, debug) {
   try {
     if (debug) console.error('[DEBUG] Invoking Bright Data Captcha.solve...');
-    const result = await client.send('Captcha.solve', { detectTimeout: 10000 });
+    const result = await client.send('Captcha.solve', { detectTimeout: 8000 });
     if (debug) console.error('[DEBUG] Captcha.solve status:', result);
     return result;
   } catch (err) {
@@ -196,25 +212,14 @@ async function solveCaptchaIfPresent(client, debug) {
 async function runSingleAttempt(shortUrl, options = {}) {
   const debug = Boolean(options.debug);
   const endpoint = getBrightDataEndpoint();
-  const connectTimeout = options.connectTimeout || 15000;
+  const connectTimeout = options.connectTimeout || 25000;
 
   let browser = null;
   let interceptedFinalUrl = null;
 
   try {
-    console.error(`[INFO] Connecting to Bright Data Browser API...`);
-    try {
-      browser = await chromium.connectOverCDP(endpoint, { timeout: connectTimeout });
-    } catch (connectErr) {
-      if (connectErr.message.includes('Timeout')) {
-        throw new Error(
-          `Connection timed out (${connectTimeout / 1000}s). If using Bright Data, verify your IP Allowlist in the dashboard settings.`
-        );
-      }
-      throw connectErr;
-    }
-
-    console.error(`[INFO] Connected to remote browser session.`);
+    if (debug) console.error(`[INFO] Connecting to Bright Data Browser API...`);
+    browser = await chromium.connectOverCDP(endpoint, { timeout: connectTimeout });
 
     const context = await browser.newContext({
       viewport: { width: 1366, height: 768 },
@@ -223,6 +228,34 @@ async function runSingleAttempt(shortUrl, options = {}) {
 
     const page = await context.newPage();
 
+    // Neutralize client-side anti-adblock detection and hook safeRedirect
+    await page.addInitScript(() => {
+      window.adsbygoogle = { push: function() {} };
+      window.google_ad_status = 1;
+      
+      setInterval(() => {
+        const wall = document.getElementById('afc7ec78');
+        const main = document.getElementById('main_area');
+        if (wall) { wall.style.display = 'none'; wall.classList.add('hidden'); }
+        if (main && main.style.display === 'none') { main.style.display = ''; }
+        if (window.__sfbAdWall) { window.__sfbAdWall.show = function() {}; }
+      }, 50);
+
+      // Hook safeRedirect to capture destination directly
+      let originalSafeRedirect = window.safeRedirect;
+      Object.defineProperty(window, 'safeRedirect', {
+        configurable: true,
+        get: () => originalSafeRedirect,
+        set: (fn) => {
+          originalSafeRedirect = function(target) {
+            window.__INTERCEPTED_FINAL__ = target;
+            return fn(target);
+          };
+        }
+      });
+    });
+
+    // Monitor for popups or new tabs
     context.on('page', async (popup) => {
       try {
         await popup.waitForLoadState('domcontentloaded', { timeout: 8000 }).catch(() => {});
@@ -234,13 +267,35 @@ async function runSingleAttempt(shortUrl, options = {}) {
       } catch {}
     });
 
+    // Monitor document navigation requests
+    page.on('request', (req) => {
+      if (!req.isNavigationRequest() && req.resourceType() !== 'document') return;
+      const u = req.url();
+      if (isValidDestinationUrl(u, shortUrl)) {
+        if (debug) console.error(`[DEBUG] Intercepted navigation request: ${u}`);
+        interceptedFinalUrl = u;
+      }
+    });
+
+    // Monitor frame navigation
+    page.on('framenavigated', (frame) => {
+      if (frame === page.mainFrame()) {
+        const u = frame.url();
+        if (isValidDestinationUrl(u, shortUrl)) {
+          if (debug) console.error(`[DEBUG] Main frame navigated to: ${u}`);
+          interceptedFinalUrl = u;
+        }
+      }
+    });
+
+    // Create CDP session
     const client = await page.context().newCDPSession(page);
 
     // Disable AdBlock
     if (debug) console.error('[DEBUG] Disabling AdBlock (Unblocker.disableAdBlock)...');
     await client.send('Unblocker.disableAdBlock');
 
-    // Network interception
+    // Intercept API responses
     page.on('response', async (response) => {
       try {
         const status = response.status();
@@ -266,50 +321,49 @@ async function runSingleAttempt(shortUrl, options = {}) {
       } catch {}
     });
 
-    console.error(`[INFO] Navigating to: ${shortUrl}`);
-    await page.goto(shortUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    if (debug) console.error(`[INFO] Navigating to: ${shortUrl}`);
+    await page.goto(shortUrl, { waitUntil: 'domcontentloaded', timeout: 35000 });
     await takeDebugScreenshot(page, '1_page_loaded', debug);
 
+    // Human behavior
     await simulateHumanMouse(page);
     await page.mouse.wheel(0, 250);
-    await randomDelay(1200, 2000);
+    await randomDelay(1000, 1800);
 
     await solveCaptchaIfPresent(client, debug);
 
     if (isValidDestinationUrl(page.url(), shortUrl)) return page.url();
     if (interceptedFinalUrl) return interceptedFinalUrl;
 
+    // Locate the "Continue for free" button
     const buttonSelectors = [
+      '.sfb-cta-free',
+      'button.sfb-cta-free',
       'button:has-text("Continue for free")',
       'a:has-text("Continue for free")',
+      'button:has-text("Continuar gratis")',
+      'a:has-text("Continuar gratis")',
       'div[role="button"]:has-text("Continue for free")',
       'button:has-text("Continue")',
       'a:has-text("Continue")',
-      'button:has-text("Free Access")',
-      'a:has-text("Free Access")',
       '#btn-main',
       '.btn-continue',
-      '[id*="continue" i]',
-      '[class*="continue" i]'
+      '[id*="continue" i]'
     ];
 
     let continueBtn = null;
     const waitStartTime = Date.now();
     const maxWaitMs = 15000;
 
-    console.error('[INFO] Waiting for "Continue for free" button...');
+    if (debug) console.error('[INFO] Waiting for "Continue for free" button...');
 
     while (Date.now() - waitStartTime < maxWaitMs) {
       for (const sel of buttonSelectors) {
         const candidate = page.locator(sel).first();
         const isVisible = await candidate.isVisible().catch(() => false);
         if (isVisible) {
-          const isDisabled = await candidate.getAttribute('disabled').catch(() => null);
-          const ariaDisabled = await candidate.getAttribute('aria-disabled').catch(() => null);
-          if (!isDisabled && ariaDisabled !== 'true') {
-            continueBtn = candidate;
-            break;
-          }
+          continueBtn = candidate;
+          break;
         }
       }
       if (continueBtn) break;
@@ -324,19 +378,40 @@ async function runSingleAttempt(shortUrl, options = {}) {
 
       await takeDebugScreenshot(page, '2_before_click', debug);
 
-      console.error('[INFO] Clicking "Continue for free" button...');
+      if (debug) console.error('[INFO] Clicking "Continue for free" button...');
       await humanClick(page, continueBtn);
+
+      // Trigger via DOM evaluate as reliable fallback
+      await page.evaluate(() => {
+        const b = document.querySelector('.sfb-cta-free') || document.querySelector('button[type="submit"]');
+        if (b) b.click();
+      }).catch(() => {});
 
       await randomDelay(1000, 2000);
       await takeDebugScreenshot(page, '3_after_click', debug);
 
       await solveCaptchaIfPresent(client, debug);
+    } else {
+      // Fallback form submit
+      if (debug) console.error('[INFO] Attempting form submit fallback...');
+      await page.evaluate(() => {
+        const form = document.querySelector('form');
+        if (form && window.jQuery) window.jQuery(form).trigger('submit');
+      }).catch(() => {});
     }
 
+    // Wait for final destination URL
     const settleStart = Date.now();
-    const settleTimeout = 12000;
+    const settleTimeout = 14000;
 
     while (Date.now() - settleStart < settleTimeout) {
+      // Check in-page hook
+      const inPageHook = await page.evaluate(() => window.__INTERCEPTED_FINAL__).catch(() => null);
+      if (isValidDestinationUrl(inPageHook, shortUrl)) {
+        if (debug) console.error(`[DEBUG] In-page safeRedirect captured: ${inPageHook}`);
+        return inPageHook;
+      }
+
       if (interceptedFinalUrl) {
         return interceptedFinalUrl;
       }
@@ -386,7 +461,7 @@ async function expandShrtslug(shortUrl, options = {}) {
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
-      if (attempt > 0) {
+      if (debug && attempt > 0) {
         console.error(`[INFO] Retrying (Attempt ${attempt + 1}/${maxRetries + 1})...`);
       }
 
@@ -396,10 +471,11 @@ async function expandShrtslug(shortUrl, options = {}) {
       }
     } catch (err) {
       lastError = err;
-      console.error(`[WARN] Attempt ${attempt + 1} failed: ${err.message}`);
+      if (debug) {
+        console.error(`[WARN] Attempt ${attempt + 1} failed: ${err.message}`);
+      }
 
       if (attempt < maxRetries) {
-        console.error(`[INFO] Waiting 3 seconds before next retry...`);
         await randomDelay(2500, 3500);
       }
     }
