@@ -11,6 +11,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const http = require('http');
 const { connect } = require('puppeteer-real-browser');
 
 const PROXIES_FILE = path.join(__dirname, 'proxies.txt');
@@ -29,6 +30,38 @@ function getChromePath() {
     if (fs.existsSync(bin)) return bin;
   }
   return undefined;
+}
+
+/**
+ * Query Bright Data superproxy for IP/geo metadata without consuming traffic
+ */
+function fetchProxyIpInfo(proxy) {
+  if (!proxy || !proxy.host) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const auth = proxy.username && proxy.password
+      ? 'Basic ' + Buffer.from(`${proxy.username}:${proxy.password}`).toString('base64')
+      : null;
+    const req = http.request({
+      host: proxy.host,
+      port: proxy.port,
+      path: 'http://lumtest.com/myip.json',
+      headers: Object.assign({ 'Host': 'lumtest.com' }, auth ? { 'Proxy-Authorization': auth } : {}),
+      timeout: 3500
+    }, (res) => {
+      let data = '';
+      res.on('data', (chunk) => { data += chunk; });
+      res.on('end', () => {
+        try {
+          resolve(JSON.parse(data));
+        } catch (_) {
+          resolve(null);
+        }
+      });
+    });
+    req.on('error', () => resolve(null));
+    req.on('timeout', () => { req.destroy(); resolve(null); });
+    req.end();
+  });
 }
 
 /**
@@ -54,10 +87,11 @@ function getProxy() {
     const countriesRaw = process.env.BRIGHT_DATA_COUNTRIES || '';
     const countries = countriesRaw.split(',').map(c => c.trim().toLowerCase()).filter(Boolean);
     let countryTag = '';
+    let pickedCountry = '';
     if (countries.length > 0) {
-      const picked = countries[Math.floor(Math.random() * countries.length)];
-      countryTag = `-country-${picked}`;
-      console.log(`[Proxy] 🌍 Selected country: ${picked.toUpperCase()} (from ${countries.join(', ')})`);
+      pickedCountry = countries[Math.floor(Math.random() * countries.length)];
+      countryTag = `-country-${pickedCountry}`;
+      console.log(`[Proxy] 🌍 Selected country: ${pickedCountry.toUpperCase()} (from ${countries.join(', ')})`);
     }
 
     // Build username: base + country + session
@@ -71,13 +105,15 @@ function getProxy() {
 
     return {
       proxy: { host: bdHost, port: parseInt(bdPort, 10), username: usernameWithSession, password: bdPass },
-      source: `.env (Bright Data${countryTag ? ' ' + countryTag.replace('-country-', '').toUpperCase() : ''} session ${sessionId})`
+      source: `.env (Bright Data${countryTag ? ' ' + countryTag.replace('-country-', '').toUpperCase() : ''} session ${sessionId})`,
+      country: pickedCountry ? pickedCountry.toUpperCase() : 'ANY',
+      sessionId: sessionId
     };
   }
 
   // Priority 2: proxies.txt file
   try {
-    if (!fs.existsSync(PROXIES_FILE)) return { proxy: null, source: 'direct' };
+    if (!fs.existsSync(PROXIES_FILE)) return { proxy: null, source: 'direct', country: 'DIRECT', sessionId: 'none' };
     const lines = fs.readFileSync(PROXIES_FILE, 'utf-8').split('\n');
     const proxies = [];
 
@@ -100,11 +136,11 @@ function getProxy() {
 
     if (proxies.length > 0) {
       const picked = proxies[Math.floor(Math.random() * proxies.length)];
-      return { proxy: picked, source: 'proxies.txt' };
+      return { proxy: picked, source: 'proxies.txt', country: 'PROXY_FILE', sessionId: 'manual' };
     }
   } catch (_) {}
 
-  return { proxy: null, source: 'direct' };
+  return { proxy: null, source: 'direct', country: 'DIRECT', sessionId: 'none' };
 }
 
 /**
@@ -113,7 +149,9 @@ function getProxy() {
  * @param {object} options
  * @param {boolean} [options.debug=false] - Enable verbose logging
  * @param {object} [options.proxy] - Optional custom proxy configuration
- * @returns {Promise<string>} final destination URL
+ * @param {boolean} [options.fullResult=false] - Return object with destinationUrl and proxyDetails
+ * @param {object} [options.context] - Mutable context object to populate proxy details
+ * @returns {Promise<string|object>} final destination URL or result object
  */
 async function expandGplinks(shortlinkUrl, options = {}) {
   const debug = options.debug ?? false;
@@ -122,7 +160,39 @@ async function expandGplinks(shortlinkUrl, options = {}) {
   };
 
   const chromePath = getChromePath();
-  const { proxy } = options.proxy ? { proxy: options.proxy } : getProxy();
+  const proxyResult = options.proxy
+    ? { proxy: options.proxy, source: 'custom', country: 'CUSTOM', sessionId: 'custom' }
+    : getProxy();
+  const proxy = proxyResult.proxy;
+
+  // Background fetch external IP metadata from Bright Data superproxy
+  const ipInfoPromise = proxy ? fetchProxyIpInfo(proxy) : Promise.resolve(null);
+
+  const proxyDetails = {
+    country: proxyResult.country || 'ANY',
+    countryCode: proxyResult.country || 'ANY',
+    ip: 'Pending...',
+    city: '',
+    region: '',
+    isp: '',
+    sessionId: proxyResult.sessionId || '',
+    source: proxyResult.source || 'Direct'
+  };
+
+  if (options.context) {
+    options.context.proxyDetails = proxyDetails;
+  }
+
+  // Update proxyDetails asynchronously as soon as IP lookup resolves
+  ipInfoPromise.then((info) => {
+    if (info) {
+      if (info.ip) proxyDetails.ip = info.ip;
+      if (info.country) proxyDetails.countryCode = info.country;
+      if (info.geo && info.geo.city) proxyDetails.city = info.geo.city;
+      if (info.geo && info.geo.region_name) proxyDetails.region = info.geo.region_name;
+      if (info.asn && info.asn.org_name) proxyDetails.isp = info.asn.org_name;
+    }
+  }).catch(() => {});
 
   log(`Starting expansion for: ${shortlinkUrl}`);
   log(`Chrome binary: ${chromePath || 'default'}`);
@@ -135,7 +205,13 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     '--disable-background-networking',  // No background update checks
     '--disable-component-update',       // No component downloads
     '--disable-default-apps',           // No default app loading
-    '--disable-sync'                    // No account sync traffic
+    '--disable-sync',                   // No account sync traffic
+    // ── Additional bandwidth optimizations ──
+    '--window-size=800,600',            // Smaller viewport = smaller responsive images
+    '--disable-features=Prerender2,SpeculationRulesPrefetchProxy', // No speculative loading
+    '--disable-extensions',             // No extension resource loading
+    '--disable-client-side-phishing-detection', // No safe-browsing downloads
+    '--disk-cache-size=52428800'        // 50MB disk cache for reuse across phases
   ];
   if (process.getuid && process.getuid() === 0) {
     // Chromium refuses to launch as root without --no-sandbox
@@ -261,41 +337,82 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       };
     });
 
-    // Layer 2: Selective request interception — block only heavy
-    // MEDIA from ad CDNs. Let all scripts/XHR/fetch through so
-    // ad network callbacks fire normally (= undetectable).
+    // Layer 2: Selective request interception — maximum bandwidth savings.
+    // Block ALL images, ad media, ad CSS. Let essential scripts through
+    // so ad detection callbacks fire normally (= undetectable).
     await page.setRequestInterception(true);
+    await page.setCacheEnabled(true); // Cache resources across Phase 1→2→3 navigations
 
     const AD_CDNS = [
       'doubleclick.net', 'googlesyndication.com', 'googleadservices.com',
       'adnxs.com', 'criteo.', 'taboola.com', 'outbrain.com', 'mgid.com',
-      'amazon-adsystem.com', 'moatads.com', 'adsrvr.org'
+      'amazon-adsystem.com', 'moatads.com', 'adsrvr.org',
+      // Extended list
+      'pubmatic.com', 'openx.net', 'rubiconproject.com', 'casalemedia.com',
+      'indexexchange.com', 'bidswitch.net', 'sharethrough.com',
+      'media.net', 'revcontent.com', 'yieldmo.com', 'triplelift.com',
+      'spotxchange.com', 'smaato.net', 'inmobi.com', 'unity3d.com',
+      'facebook.net', 'fbcdn.net', 'connect.facebook',
+      'google-analytics.com', 'googletagmanager.com',
+      'hotjar.com', 'clarity.ms', 'mixpanel.com', 'segment.io',
+      'newrelic.com', 'nr-data.net', 'sentry.io'
     ];
 
     page.on('request', (req) => {
       const type = req.resourceType();
       const url = req.url().toLowerCase();
 
-      // NEVER block: Cloudflare Turnstile, GPLinks, publisher pages
-      if (url.includes('challenges.cloudflare.com') || url.includes('turnstile') ||
-          url.includes('gplinks.co') || url.includes('gplinks.com')) {
+      // NEVER block: Cloudflare Turnstile, GPLinks core pages
+      if (url.includes('challenges.cloudflare.com') || url.includes('turnstile')) {
         req.continue();
         return;
       }
 
-      // ALWAYS allow: documents, scripts, XHR, fetch, stylesheets, websockets
+      // ALWAYS allow: documents, scripts, XHR, fetch, websockets
       // (ad scripts MUST load so their callbacks fire → no detection)
-      if (['document', 'script', 'xhr', 'fetch', 'stylesheet', 'websocket', 'other'].includes(type)) {
+      if (['document', 'script', 'xhr', 'fetch', 'websocket'].includes(type)) {
         req.continue();
         return;
       }
 
-      // Block heavy images/media ONLY from known ad CDNs
-      if (type === 'image' || type === 'media' || type === 'font') {
+      // Allow CSS only from GPLinks and publisher sites (block ad CSS)
+      if (type === 'stylesheet') {
         if (AD_CDNS.some(cdn => url.includes(cdn))) {
           req.abort('blockedbyclient');
           return;
         }
+        req.continue();
+        return;
+      }
+
+      // Block images from ad CDNs only (save bandwidth).
+      // Allow GPLinks + Cloudflare images (needed for timer & Turnstile).
+      if (type === 'image') {
+        if (url.includes('cloudflare') || url.includes('turnstile') ||
+            url.includes('challenges') || url.includes('gplinks.co') ||
+            url.includes('gplinks.com')) {
+          req.continue();
+          return;
+        }
+        if (AD_CDNS.some(cdn => url.includes(cdn))) {
+          req.abort('blockedbyclient');
+          return;
+        }
+        // Block publisher site images too (article images, not needed)
+        req.abort('blockedbyclient');
+        return;
+      }
+
+      // Block ALL fonts and media (video/audio)
+      if (type === 'font' || type === 'media') {
+        req.abort('blockedbyclient');
+        return;
+      }
+
+      // Block anything else from ad CDNs
+      if (AD_CDNS.some(cdn => url.includes(cdn))) {
+        req.abort('blockedbyclient');
+        return;
       }
 
       req.continue();
@@ -560,6 +677,25 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     }
 
     log(`SUCCESS! Final destination URL resolved: ${destinationUrl}`);
+
+    // Ensure IP metadata lookup is completed before returning
+    const finalIpInfo = await ipInfoPromise.catch(() => null);
+    if (finalIpInfo) {
+      if (finalIpInfo.ip) proxyDetails.ip = finalIpInfo.ip;
+      if (finalIpInfo.country) proxyDetails.countryCode = finalIpInfo.country;
+      if (finalIpInfo.geo && finalIpInfo.geo.city) proxyDetails.city = finalIpInfo.geo.city;
+      if (finalIpInfo.geo && finalIpInfo.geo.region_name) proxyDetails.region = finalIpInfo.geo.region_name;
+      if (finalIpInfo.asn && finalIpInfo.asn.org_name) proxyDetails.isp = finalIpInfo.asn.org_name;
+    }
+
+    if (options.fullResult) {
+      return {
+        url: destinationUrl,
+        destinationUrl,
+        proxyDetails
+      };
+    }
+
     return destinationUrl;
 
   } finally {

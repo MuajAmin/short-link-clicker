@@ -34,11 +34,42 @@ async function expandLink(url, options = {}) {
 }
 
 // ==========================================
-// TELEGRAM BOT NOTIFICATION
+// TELEGRAM BOT & NOTIFICATION ENGINE
 // ==========================================
 
 const TG_BOT_TOKEN = process.env.TG_BOT_TOKEN || '';
 const TG_CHAT_ID = process.env.TG_CHAT_ID || '';
+
+const COUNTRY_NAMES = {
+  IN: 'India', BD: 'Bangladesh', ID: 'Indonesia', US: 'United States',
+  GB: 'United Kingdom', CA: 'Canada', AU: 'Australia', DE: 'Germany',
+  FR: 'France', IT: 'Italy', ES: 'Spain', NL: 'Netherlands',
+  JP: 'Japan', SG: 'Singapore', TR: 'Turkey', RU: 'Russia',
+  PL: 'Poland', MY: 'Malaysia', HK: 'Hong Kong', IL: 'Israel',
+  CO: 'Colombia', SE: 'Sweden', NO: 'Norway', DK: 'Denmark',
+  CH: 'Switzerland', RO: 'Romania', CZ: 'Czech Republic'
+};
+
+function getCountryFlag(code) {
+  if (!code || typeof code !== 'string' || code.length !== 2) return '🌐';
+  const upper = code.toUpperCase();
+  const codePoints = [...upper].map(c => 127397 + c.charCodeAt(0));
+  return String.fromCodePoint(...codePoints);
+}
+
+function getCountryDisplay(code) {
+  if (!code || code === 'ANY' || code === 'DIRECT') return '🌐 Default / Direct';
+  const upper = code.toUpperCase();
+  const flag = getCountryFlag(upper);
+  const name = COUNTRY_NAMES[upper] || upper;
+  return `${flag} ${name} (<code>${upper}</code>)`;
+}
+
+function getProgressBar(percentage, length = 10) {
+  const filled = Math.max(0, Math.min(length, Math.round((percentage / 100) * length)));
+  const empty = length - filled;
+  return '🟩'.repeat(filled) + '⬜'.repeat(empty);
+}
 
 /**
  * Send a message to Telegram bot (fire-and-forget, never throws)
@@ -46,6 +77,7 @@ const TG_CHAT_ID = process.env.TG_CHAT_ID || '';
  */
 function sendTelegram(text) {
   try {
+    if (!TG_BOT_TOKEN || !TG_CHAT_ID) return;
     const payload = JSON.stringify({
       chat_id: TG_CHAT_ID,
       text: text,
@@ -61,7 +93,8 @@ function sendTelegram(text) {
       headers: {
         'Content-Type': 'application/json',
         'Content-Length': Buffer.byteLength(payload)
-      }
+      },
+      timeout: 8000
     };
 
     const req = https.request(options, () => {});
@@ -70,6 +103,261 @@ function sendTelegram(text) {
     req.end();
   } catch (_) {
     // Never crash the worker for a TG notification failure
+  }
+}
+
+function sendClickSuccessTelegram(data) {
+  const {
+    attempt, link, destination, durationMs,
+    proxyInfo, cycle, linkIndex, totalLinks,
+    nextDelaySec
+  } = data;
+
+  const durationSec = (durationMs / 1000).toFixed(1);
+  const countryDisplay = getCountryDisplay(proxyInfo.countryCode || proxyInfo.country);
+  const ip = proxyInfo.ip && proxyInfo.ip !== 'Pending...' ? proxyInfo.ip : 'Auto (ISP)';
+  const isp = proxyInfo.isp || 'Bright Data ISP';
+  const city = proxyInfo.city ? `• ${proxyInfo.city}` : '';
+  const sessionId = proxyInfo.sessionId || 'N/A';
+  const rate = stats.totalAttempts > 0
+    ? ((stats.successes / stats.totalAttempts) * 100).toFixed(1)
+    : '100.0';
+
+  const delayText = nextDelaySec
+    ? `\n├ ⏳ <b>Next Click:</b> in ${nextDelaySec}s (~${(nextDelaySec / 60).toFixed(1)}m)`
+    : '';
+
+  const text =
+`✅ <b>Click #${attempt} SUCCESS</b>
+
+🔗 <b>Source:</b> ${link}
+➡️ <b>Target:</b> ${destination}
+
+🌍 <b>Proxy & Rotation:</b>
+├ 🏳️ <b>Country:</b> ${countryDisplay}
+├ 🌐 <b>IP Address:</b> <code>${ip}</code>
+├ 🏢 <b>Network:</b> ${isp} ${city}
+└ 🏷️ <b>Session:</b> <code>${sessionId}</code>
+
+⏱ <b>Performance:</b>
+├ ⌛ <b>Duration:</b> ${durationSec}s
+├ 🔄 <b>Cycle:</b> #${cycle} (Link ${linkIndex}/${totalLinks})${delayText}
+└ 📈 <b>Rate:</b> ${stats.successes}/${stats.totalAttempts} (${rate}%)
+
+⚡ <i>Tap: /status • /stats • /skip • /last</i>`;
+
+  sendTelegram(text);
+}
+
+function sendClickFailureTelegram(data) {
+  const {
+    attempt, link, error, durationMs,
+    proxyInfo, cycle, linkIndex, totalLinks,
+    nextDelaySec
+  } = data;
+
+  const durationSec = (durationMs / 1000).toFixed(1);
+  const countryDisplay = getCountryDisplay(proxyInfo.countryCode || proxyInfo.country);
+  const ip = proxyInfo.ip && proxyInfo.ip !== 'Pending...' ? proxyInfo.ip : 'Unavailable';
+  const sessionId = proxyInfo.sessionId || 'N/A';
+  const cleanError = (error || 'Unknown error').replace(/</g, '&lt;').replace(/>/g, '&gt;').substring(0, 200);
+  const rate = stats.totalAttempts > 0
+    ? ((stats.successes / stats.totalAttempts) * 100).toFixed(1)
+    : '0.0';
+
+  const delayText = nextDelaySec
+    ? `\n├ ⏳ <b>Next Click:</b> in ${nextDelaySec}s (~${(nextDelaySec / 60).toFixed(1)}m)`
+    : '';
+
+  const text =
+`❌ <b>Click #${attempt} FAILED</b>
+
+🔗 <b>Source:</b> ${link}
+⚠️ <b>Reason:</b> <code>${cleanError}</code>
+
+🌍 <b>Proxy & Rotation:</b>
+├ 🏳️ <b>Country:</b> ${countryDisplay}
+├ 🌐 <b>IP Address:</b> <code>${ip}</code>
+└ 🏷️ <b>Session:</b> <code>${sessionId}</code>
+
+⏱ <b>Execution:</b>
+├ ⌛ <b>Duration:</b> ${durationSec}s
+├ 🔄 <b>Cycle:</b> #${cycle} (Link ${linkIndex}/${totalLinks})${delayText}
+└ 📈 <b>Rate:</b> ${stats.successes}/${stats.totalAttempts} (${rate}%)
+🧹 <b>Action:</b> Memory cleared • Rotating to fresh IP
+
+⚡ <i>Tap: /status • /stats • /skip • /last</i>`;
+
+  sendTelegram(text);
+}
+
+function getStatsSummaryHtml() {
+  const uptime = formatDuration(Date.now() - stats.startTime);
+  const rateNum = stats.totalAttempts > 0 ? ((stats.successes / stats.totalAttempts) * 100) : 0;
+  const rateStr = rateNum.toFixed(1);
+  const bar = getProgressBar(rateNum);
+
+  const avgSec = stats.durations.length > 0
+    ? (stats.durations.reduce((a, b) => a + b, 0) / stats.durations.length / 1000).toFixed(1)
+    : '0.0';
+
+  const countryEntries = Object.entries(stats.countryStats).sort((a, b) => b[1] - a[1]);
+  const countryText = countryEntries.length > 0
+    ? countryEntries.slice(0, 10).map(([code, count]) => `${getCountryFlag(code)} ${code}: <b>${count}</b>`).join('  •  ')
+    : 'None yet';
+
+  const memMb = (process.memoryUsage().rss / (1024 * 1024)).toFixed(1);
+
+  return (
+`📊 <b>AUTO-CLICKER PERFORMANCE SUMMARY</b>
+
+⏰ <b>Uptime:</b> ${uptime}
+🎯 <b>Total Clicks:</b> ${stats.totalAttempts}
+✅ <b>Success:</b> ${stats.successes} (${rateStr}%)
+❌ <b>Failed:</b> ${stats.failures}
+📈 <b>Success Rate:</b>
+${bar} <b>${rateStr}%</b>
+⚡ <b>Avg Speed:</b> ${avgSec}s / click
+
+🌍 <b>Top Countries Visited:</b>
+${countryText}
+
+💾 <b>System State:</b>
+├ 🧠 <b>RAM:</b> ${memMb} MB
+├ 🔄 <b>Cycle:</b> #${stats.currentStatus.cycle || 1} [Link ${stats.currentStatus.linkIndex || 0}/${stats.currentStatus.totalLinks || 0}]
+└ 🟢 <b>State:</b> ${stats.currentStatus.state || 'ACTIVE'}
+
+⚡ <i>Tap: /status • /stats • /skip • /links • /last</i>`
+  );
+}
+
+let lastTelegramUpdateId = 0;
+
+async function fetchTelegramUpdates(offset) {
+  return new Promise((resolve) => {
+    if (!TG_BOT_TOKEN) return resolve([]);
+    const req = https.get(
+      `https://api.telegram.org/bot${TG_BOT_TOKEN}/getUpdates?timeout=5&offset=${offset}`,
+      { timeout: 8000 },
+      (res) => {
+        let data = '';
+        res.on('data', chunk => data += chunk);
+        res.on('end', () => {
+          try {
+            const parsed = JSON.parse(data);
+            if (parsed && parsed.ok && Array.isArray(parsed.result)) {
+              resolve(parsed.result);
+            } else {
+              resolve([]);
+            }
+          } catch (_) {
+            resolve([]);
+          }
+        });
+      }
+    );
+    req.on('error', () => resolve([]));
+    req.on('timeout', () => { req.destroy(); resolve([]); });
+  });
+}
+
+async function handleBotCommand(cmd) {
+  const lower = cmd.trim().toLowerCase().split(' ')[0].replace(/@\w+/, '');
+
+  if (lower === '/start' || lower === '/help') {
+    const helpMsg =
+`👋 <b>Shortlink Auto-Clicker Bot</b>
+
+You are connected as authorized admin. Available commands:
+
+🟢 /status — Check live runner state & delay countdown
+📊 /stats — View detailed statistics & country distribution
+⏩ /skip — Skip countdown delay & start next click immediately
+📂 /links — List all active shortlinks in links.txt
+🔍 /last — Inspect the most recent click details
+ℹ️ /help — Show this help menu`;
+    sendTelegram(helpMsg);
+  } else if (lower === '/status') {
+    const uptime = formatDuration(Date.now() - stats.startTime);
+    const memMb = (process.memoryUsage().rss / (1024 * 1024)).toFixed(1);
+    let stateDesc = stats.currentStatus.state;
+    if (stats.currentStatus.state === 'SLEEPING' && stats.currentStatus.delayStartedAt) {
+      const elapsed = Math.floor((Date.now() - stats.currentStatus.delayStartedAt) / 1000);
+      const rem = Math.max(0, stats.currentStatus.delaySeconds - elapsed);
+      stateDesc = `SLEEPING (${rem}s left) — send /skip to bypass`;
+    }
+    const currentLinkInfo = stats.currentStatus.link ? `<code>${stats.currentStatus.link}</code>` : 'None';
+    const statusMsg =
+`🟢 <b>AutoClicker Status: ONLINE</b>
+
+🔄 <b>Cycle:</b> #${stats.currentStatus.cycle || 1} [Link ${stats.currentStatus.linkIndex || 0}/${stats.currentStatus.totalLinks || 0}]
+📌 <b>Current Link:</b> ${currentLinkInfo}
+⏳ <b>State:</b> ${stateDesc}
+⏰ <b>Uptime:</b> ${uptime}
+📊 <b>Clicks:</b> ✅ ${stats.successes} | ❌ ${stats.failures} (Total: ${stats.totalAttempts})
+🧠 <b>Memory:</b> ${memMb} MB RAM
+
+⚡ <i>Tap: /stats • /skip • /last</i>`;
+    sendTelegram(statusMsg);
+  } else if (lower === '/stats') {
+    sendTelegram(getStatsSummaryHtml());
+  } else if (lower === '/links') {
+    const links = readLinks(LINKS_FILE);
+    const list = links.map((l, i) => `${i + 1}. <code>${l}</code>`).join('\n');
+    sendTelegram(`📂 <b>Active Target Links (${links.length}):</b>\n\n${list || 'No links found'}`);
+  } else if (lower === '/last') {
+    if (!stats.lastClick) {
+      sendTelegram('ℹ️ No clicks recorded yet in this session.');
+      return;
+    }
+    const lc = stats.lastClick;
+    const lastMsg =
+`🔍 <b>Last Click Details (#${lc.attempt})</b>
+
+Status: ${lc.success ? '✅ SUCCESS' : '❌ FAILED'}
+🔗 <b>Link:</b> ${lc.link}
+➡️ <b>Result:</b> ${lc.result}
+🌍 <b>Country:</b> ${getCountryDisplay(lc.country)}
+🌐 <b>IP:</b> <code>${lc.ip}</code>
+🏢 <b>ISP:</b> ${lc.isp}
+⏱ <b>Duration:</b> ${(lc.durationMs / 1000).toFixed(1)}s
+🕐 <b>Time:</b> ${new Date(lc.timestamp).toLocaleTimeString()}`;
+    sendTelegram(lastMsg);
+  } else if (lower === '/skip') {
+    if (stats.currentStatus.state === 'SLEEPING') {
+      sendTelegram('⏩ <b>Delay skipped!</b> Starting next click immediately...');
+      interruptSleep();
+    } else {
+      sendTelegram('ℹ️ Worker is currently resolving a link, not in countdown delay.');
+    }
+  }
+}
+
+async function startTelegramCommandListener() {
+  if (!TG_BOT_TOKEN) return;
+
+  // Initialize offset so past messages are not reprocessed
+  try {
+    const initial = await fetchTelegramUpdates(-1);
+    if (initial.length > 0) {
+      lastTelegramUpdateId = initial[initial.length - 1].update_id;
+    }
+  } catch (_) {}
+
+  while (isRunning) {
+    try {
+      const updates = await fetchTelegramUpdates(lastTelegramUpdateId + 1);
+      for (const update of updates) {
+        lastTelegramUpdateId = update.update_id;
+        if (!update.message || !update.message.text) continue;
+        const msgChatId = String(update.message.chat.id);
+        if (msgChatId !== String(TG_CHAT_ID)) continue; // strict security: authorized user only
+
+        const text = update.message.text;
+        await handleBotCommand(text);
+      }
+    } catch (_) {}
+    await new Promise(r => setTimeout(r, 2500));
   }
 }
 
@@ -117,7 +405,19 @@ const stats = {
   totalAttempts: 0,
   successes: 0,
   failures: 0,
-  startTime: Date.now()
+  startTime: Date.now(),
+  countryStats: {},
+  durations: [],
+  lastClick: null,
+  currentStatus: {
+    state: 'STARTING',
+    link: '',
+    cycle: 1,
+    linkIndex: 0,
+    totalLinks: 0,
+    delaySeconds: 0,
+    delayStartedAt: null
+  }
 };
 
 let isRunning = true;
@@ -393,7 +693,14 @@ function handleShutdown(signal) {
 
   const uptime = formatDuration(Date.now() - stats.startTime);
   const rate = stats.totalAttempts > 0 ? ((stats.successes / stats.totalAttempts) * 100).toFixed(1) : '0.0';
-  sendTelegram(`🛑 <b>AutoClicker STOPPED</b> (${signal})\n⏰ Uptime: ${uptime}\n✅ Success: ${stats.successes}/${stats.totalAttempts} (${rate}%)\n❌ Failed: ${stats.failures}`);
+  sendTelegram(
+`🛑 <b>AutoClicker STOPPED</b> (${signal})
+
+⏰ <b>Total Uptime:</b> ${uptime}
+🎯 <b>Clicks Processed:</b> ${stats.totalAttempts} (✅ ${stats.successes} | ❌ ${stats.failures})
+📈 <b>Final Success Rate:</b> ${rate}%
+🕐 <i>Stopped at: ${new Date().toLocaleTimeString()} UTC</i>`
+  );
 
   // Give TG message time to send before exiting
   setTimeout(() => process.exit(0), 1000);
@@ -419,7 +726,35 @@ async function runWorker() {
   logInfo(`Earnings Log:      ${EARNINGS_LOG}`);
   logInfo(`Random Delay Range: ${MIN_DELAY_SEC}s - ${MAX_DELAY_SEC}s`);
   logInfo('Starting main loop. Press Ctrl+C to stop gracefully.\n');
-  sendTelegram(`🚀 <b>AutoClicker STARTED</b>\n📂 Links: ${LINKS_FILE}\n⏳ Delay: ${MIN_DELAY_SEC}s - ${MAX_DELAY_SEC}s\n🕐 ${new Date().toISOString()}`);
+
+  // Start background Telegram command listener (/status, /stats, /skip, etc.)
+  startTelegramCommandListener().catch(err => {
+    logWarning(`Telegram command listener failed to start: ${err.message}`);
+  });
+
+  const availableCountries = (process.env.BRIGHT_DATA_COUNTRIES || 'all')
+    .split(',')
+    .map(c => c.trim().toUpperCase())
+    .filter(Boolean);
+  const countriesPreview = availableCountries.slice(0, 8).map(c => `${getCountryFlag(c)} ${c}`).join(' ');
+  const moreCount = availableCountries.length > 8 ? ` +${availableCountries.length - 8} more` : '';
+
+  sendTelegram(
+`🚀 <b>AutoClicker STARTED (v2.0)</b>
+
+📂 <b>Target File:</b> <code>links.txt</code>
+🌐 <b>Proxy Zone:</b> <code>isp_proxy3</code>
+🌍 <b>Rotations (${availableCountries.length}):</b> ${countriesPreview}${moreCount}
+⏳ <b>Delay Range:</b> ${MIN_DELAY_SEC}s - ${MAX_DELAY_SEC}s
+
+⚡ <b>Interactive Commands:</b>
+🟢 /status — Live runner state & delay
+📊 /stats — Detailed session metrics
+⏩ /skip — Skip countdown delay instantly
+📂 /links — List all active queue links
+🔍 /last — Inspect the last click result
+🕐 <i>Started: ${new Date().toLocaleTimeString()} UTC</i>`
+  );
 
   let cycle = 1;
 
@@ -429,6 +764,7 @@ async function runWorker() {
 
       if (links.length === 0) {
         logWarning(`No valid links found in ${LINKS_FILE}. Waiting 30 seconds before re-checking...`);
+        stats.currentStatus.state = 'NO_LINKS';
         await interruptibleSleep(30 * 1000);
         continue;
       }
@@ -442,11 +778,18 @@ async function runWorker() {
         const linkIndex = i + 1;
         const clickStartTime = Date.now();
 
+        stats.currentStatus.state = 'RESOLVING';
+        stats.currentStatus.link = currentLink;
+        stats.currentStatus.cycle = cycle;
+        stats.currentStatus.linkIndex = linkIndex;
+        stats.currentStatus.totalLinks = links.length;
+
         logInfo(`Processing link [${linkIndex}/${links.length}]: ${colors.bold}${currentLink}${colors.reset}`);
 
         let isSuccess = false;
         let finalResult = '';
         let durationMs = 0;
+        let expandContext = {};
 
         try {
           // Call expandLink to resolve the link with a hard 240s (4 min) timeout
@@ -458,7 +801,7 @@ async function runWorker() {
               timeoutHandle = setTimeout(() => reject(new Error('Click resolution timed out after 240s')), CLICK_TIMEOUT_MS);
             });
             return await Promise.race([
-              expandLink(currentLink, { debug: true }),
+              expandLink(currentLink, { debug: true, fullResult: true, context: expandContext }),
               timeoutPromise
             ]).finally(() => {
               clearTimeout(timeoutHandle);
@@ -467,19 +810,30 @@ async function runWorker() {
             });
           };
 
-          let finalUrl;
+          let expandOutput;
           try {
-            finalUrl = await attemptExpand();
+            expandOutput = await attemptExpand();
           } catch (firstErr) {
             // Auto-retry once on "IP address changed" errors with a fresh proxy session
             if (firstErr.message && firstErr.message.includes('IP address changed')) {
               logWarning(`IP changed mid-session on ${currentLink}. Retrying with a fresh proxy session in 5s...`);
               killOrphanChromium();
               await new Promise(r => setTimeout(r, 5000));
-              finalUrl = await attemptExpand();
+              expandContext = {};
+              expandOutput = await attemptExpand();
             } else {
               throw firstErr;
             }
+          }
+
+          let finalUrl = '';
+          if (expandOutput && typeof expandOutput === 'object') {
+            finalUrl = expandOutput.destinationUrl || expandOutput.url || '';
+            if (expandOutput.proxyDetails) {
+              expandContext.proxyDetails = expandOutput.proxyDetails;
+            }
+          } else if (typeof expandOutput === 'string') {
+            finalUrl = expandOutput;
           }
 
           if (typeof finalUrl === 'string' && finalUrl.trim().length > 0) {
@@ -505,35 +859,79 @@ async function runWorker() {
         };
         logResult(logEntry);
 
-        // Update counters
+        // Update counters and metrics
         stats.totalAttempts += 1;
+        stats.durations.push(durationMs);
+        if (stats.durations.length > 50) stats.durations.shift();
+
+        const proxyInfo = expandContext.proxyDetails || {};
+        const countryCode = (proxyInfo.countryCode || proxyInfo.country || 'UNKNOWN').toUpperCase();
+        if (countryCode && countryCode !== 'UNKNOWN' && countryCode !== 'ANY') {
+          stats.countryStats[countryCode] = (stats.countryStats[countryCode] || 0) + 1;
+        }
+
+        stats.lastClick = {
+          attempt: stats.totalAttempts,
+          success: isSuccess,
+          link: currentLink,
+          result: finalResult,
+          country: countryCode,
+          ip: proxyInfo.ip || 'Unknown',
+          isp: proxyInfo.isp || 'Bright Data ISP',
+          durationMs,
+          timestamp: Date.now()
+        };
+
+        // Determine next delay early so it appears in the click notification
+        const nextDelaySec = isRunning ? getRandomDelaySeconds(MIN_DELAY_SEC, MAX_DELAY_SEC) : 0;
+
         if (isSuccess) {
           stats.successes += 1;
           logSuccess(`[#${stats.totalAttempts}] ${currentLink} -> ${colors.bold}${finalResult}${colors.reset} (${(durationMs / 1000).toFixed(1)}s)`);
-          sendTelegram(`✅ <b>Click #${stats.totalAttempts} SUCCESS</b>\n🔗 ${currentLink}\n➡️ ${finalResult}\n⏱ ${(durationMs / 1000).toFixed(1)}s`);
+          sendClickSuccessTelegram({
+            attempt: stats.totalAttempts,
+            link: currentLink,
+            destination: finalResult,
+            durationMs,
+            proxyInfo,
+            cycle,
+            linkIndex,
+            totalLinks: links.length,
+            nextDelaySec
+          });
         } else {
           stats.failures += 1;
           logFailure(`[#${stats.totalAttempts}] ${currentLink} failed: ${finalResult} (${(durationMs / 1000).toFixed(1)}s)`);
-          sendTelegram(`❌ <b>Click #${stats.totalAttempts} FAILED</b>\n🔗 ${currentLink}\n⚠️ ${finalResult.substring(0, 200)}\n⏱ ${(durationMs / 1000).toFixed(1)}s`);
+          sendClickFailureTelegram({
+            attempt: stats.totalAttempts,
+            link: currentLink,
+            error: finalResult,
+            durationMs,
+            proxyInfo,
+            cycle,
+            linkIndex,
+            totalLinks: links.length,
+            nextDelaySec
+          });
         }
 
         // Print stats summary every 10 clicks
         if (stats.totalAttempts % STATS_INTERVAL === 0) {
           printStatsSummary(false);
-          const uptime = formatDuration(Date.now() - stats.startTime);
-          const rate = stats.totalAttempts > 0 ? ((stats.successes / stats.totalAttempts) * 100).toFixed(1) : '0.0';
-          sendTelegram(`📊 <b>STATS (${stats.totalAttempts} clicks)</b>\n⏰ Uptime: ${uptime}\n✅ Success: ${stats.successes} (${rate}%)\n❌ Failed: ${stats.failures}\n📈 Rate: ${rate}%`);
+          sendTelegram(getStatsSummaryHtml());
         }
 
         // Clean up orphaned processes after every click to guarantee clean state
         killOrphanChromium();
 
         // Add random delay between clicks (60-180s) to avoid IP bans
-        if (isRunning) {
-          const delaySec = getRandomDelaySeconds(MIN_DELAY_SEC, MAX_DELAY_SEC);
-          const minutes = (delaySec / 60).toFixed(1);
-          logWait(`Sleeping ${colors.bold}${delaySec}s${colors.reset} (${minutes}m) before next click...`);
-          await interruptibleSleep(delaySec * 1000);
+        if (isRunning && nextDelaySec > 0) {
+          stats.currentStatus.state = 'SLEEPING';
+          stats.currentStatus.delaySeconds = nextDelaySec;
+          stats.currentStatus.delayStartedAt = Date.now();
+          const minutes = (nextDelaySec / 60).toFixed(1);
+          logWait(`Sleeping ${colors.bold}${nextDelaySec}s${colors.reset} (${minutes}m) before next click...`);
+          await interruptibleSleep(nextDelaySec * 1000);
         }
       }
 
