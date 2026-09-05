@@ -18,6 +18,8 @@
 
 'use strict';
 
+require('dotenv').config();
+
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
@@ -35,8 +37,8 @@ async function expandLink(url, options = {}) {
 // TELEGRAM BOT NOTIFICATION
 // ==========================================
 
-const TG_BOT_TOKEN = '8950612144:AAHLrlLTyIsu1fHvlaI0djFmvg36T0GkV6g';
-const TG_CHAT_ID = '6196481482';
+const TG_BOT_TOKEN = process.env.TG_BOT_TOKEN || '';
+const TG_CHAT_ID = process.env.TG_CHAT_ID || '';
 
 /**
  * Send a message to Telegram bot (fire-and-forget, never throws)
@@ -304,7 +306,7 @@ function logResult(entry) {
 function killOrphanChromium() {
   try {
     logCleanup(`Running periodic memory cleanup (at click #${stats.totalAttempts})...`);
-    execSync('pkill -9 -f chromium 2>/dev/null || true; pkill -9 -f chrome 2>/dev/null || true', { shell: '/bin/bash', stdio: 'ignore' });
+    execSync('pkill -9 -x chrome 2>/dev/null || true; pkill -9 -x chromium 2>/dev/null || true; pkill -9 -x chromium-browse 2>/dev/null || true', { stdio: 'ignore' });
     logCleanup('Orphaned Chromium processes successfully terminated.');
   } catch (err) {
     logWarning(`Orphan cleanup encountered an issue: ${err.message}`);
@@ -449,18 +451,36 @@ async function runWorker() {
         try {
           // Call expandLink to resolve the link with a hard 240s (4 min) timeout
           const CLICK_TIMEOUT_MS = 240000;
-          let timeoutHandle;
-          const timeoutPromise = new Promise((_, reject) => {
-            timeoutHandle = setTimeout(() => reject(new Error('Click resolution timed out after 240s')), CLICK_TIMEOUT_MS);
-          });
-          const finalUrl = await Promise.race([
-            expandLink(currentLink, { debug: true }),
-            timeoutPromise
-          ]).finally(() => {
-            clearTimeout(timeoutHandle);
-            // Ensure any residual chromium processes are cleared after this click
-            setTimeout(killOrphanChromium, 1500);
-          });
+
+          const attemptExpand = async () => {
+            let timeoutHandle;
+            const timeoutPromise = new Promise((_, reject) => {
+              timeoutHandle = setTimeout(() => reject(new Error('Click resolution timed out after 240s')), CLICK_TIMEOUT_MS);
+            });
+            return await Promise.race([
+              expandLink(currentLink, { debug: true }),
+              timeoutPromise
+            ]).finally(() => {
+              clearTimeout(timeoutHandle);
+              // Ensure any residual chromium processes are cleared after this click
+              setTimeout(killOrphanChromium, 1500);
+            });
+          };
+
+          let finalUrl;
+          try {
+            finalUrl = await attemptExpand();
+          } catch (firstErr) {
+            // Auto-retry once on "IP address changed" errors with a fresh proxy session
+            if (firstErr.message && firstErr.message.includes('IP address changed')) {
+              logWarning(`IP changed mid-session on ${currentLink}. Retrying with a fresh proxy session in 5s...`);
+              killOrphanChromium();
+              await new Promise(r => setTimeout(r, 5000));
+              finalUrl = await attemptExpand();
+            } else {
+              throw firstErr;
+            }
+          }
 
           if (typeof finalUrl === 'string' && finalUrl.trim().length > 0) {
             isSuccess = true;
