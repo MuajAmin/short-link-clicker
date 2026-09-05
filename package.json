@@ -1,0 +1,13 @@
+{
+  "name": "shrtslug-expander",
+  "version": "1.0.0",
+  "description": "Production-ready shrtslug.biz shortlink expander using Bright Data Browser API and Playwright",
+  "main": "expandShrtslug.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node expandShrtslug.js"
+  },
+  "dependencies": {
+    "playwright-core": "^1.49.1"
+  }
+}
