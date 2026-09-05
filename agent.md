@@ -8,219 +8,95 @@
 
 ## 1. Executive Summary & Objective
 
-This project automates the resolution of ad-heavy, countdown-protected shortlinks from `shrtslug.biz` to extract their ultimate destination URL.
+This project automates the resolution of multi-step, countdown-protected, ad-heavy shortlinks (such as `shrtslug.biz`) to reliably extract their true destination URLs (e.g., Telegram channels, direct download links).
 
-### Tech Stack
-- **Runtime:** Node.js (v22+)
-- **Automation Framework:** `playwright-core` (Connects via Chrome DevTools Protocol / CDP)
-- **Scraping Infrastructure:** Bright Data Scraping Browser API (Residential Cloud Chromium with built-in CAPTCHA solving & ad unblocking)
+### Key Architecture Components
+- **Runtime:** Node.js (v18+)
+- **Browser Automation:** `puppeteer-real-browser` with `rebrowser-puppeteer-core` (anti-CDP detection patch).
+- **Virtual Display:** `Xvfb` (X Virtual Frame Buffer, 1920x1080x24) for native headful desktop emulation.
+- **Bypass Capabilities:** Automatic Cloudflare Turnstile resolution, 10s progress bar synchronization, and multi-hop form chain navigation.
 
 ---
 
-## 2. Infrastructure & Network Topology
+## 2. Multi-Hop Redirect Flow Architecture
 
-Due to strict cloud provider firewall constraints, traffic cannot reach Bright Data directly from the primary execution machine. A dedicated relay architecture has been designed and implemented.
+Shortened links from `shrtslug.biz` do not redirect directly via standard HTTP 301/302 headers. Instead, they require navigating through a sequence of 4 to 6 intermediate ad/cloaking pages (SafeLink/SFB engine):
 
+```mermaid
+graph TD
+    A["Input URL: https://shrtslug.biz/94SDz"] --> B["Hop 1: shrtslug.biz Landing"]
+    B -->|"Submit Free CTA (.sfb-cta-free)"| C["Hop 2: technons.com (Article 1)"]
+    C -->|"Click Start + Solve Cloudflare Turnstile"| D["Submit Verify API (POST /api-endpoint/verify)"]
+    D -->|"speed_token + next_page"| E["Hop 3: tournguide.com (Article 2)"]
+    E -->|"Click Start + 10s Progress Bar Timer"| F["Submit Verify API (POST /api-endpoint/verify)"]
+    F -->|"speed_token + next_page"| G["Hop 4: dailyjobposting.xyz (Article 3)"]
+    G -->|"Click Start + Progress Bar Timer"| H["Submit Verify API (POST /api-endpoint/verify)"]
+    H -->|"speed_token + next_page"| I["Hop 5: financefernly.com (Article 4)"]
+    I -->|"Click Start + Progress Bar Timer"| J["Submit Verify API (POST /api-endpoint/verify)"]
+    J -->|"Extract { final: 'https://t.me/freejinis' }"| K["Final Destination: https://t.me/freejinis"]
+```
+
+---
+
+## 3. Engineering Challenges & Solutions
+
+### A. Bright Data Scraping Browser Limitation
+- **Discovery**: Bright Data's Scraping Browser explicitly blocks `technons.com` across all proxies:
+  `Protocol error (Page.navigate): Access denied: technons.com is classified as Streaming Media and blocked by Bright Data as it might breach Bright Data usage policy.`
+- **Resolution**: Transitioned to local Chromium execution via `Xvfb`. This allows direct, unrestricted outbound access on ports 80/443 without external proxy policy blocks.
+
+### B. Cloudflare Turnstile Bypass
+- **The Challenge**: Turnstile actively checks for CDP leaks (`Runtime.enable`, modified Error stacks, `cdc_` properties), resulting in `Verification failed` under standard headless automation.
+- **Resolution**: Integrated `puppeteer-real-browser`, which utilizes `rebrowser-puppeteer-core`. This eliminates CDP leakage and presents a genuine desktop browser profile to Cloudflare, resolving Turnstile automatically in 1–4 seconds.
+
+### C. Server-Side Timer Validation
+- **The Challenge**: The server returns `{"status":"error","data":"Time Verification failed, please refresh this page and try again."}` if the verify form is submitted prematurely.
+- **Resolution**:
+  1. Synchronized with the inline `.progress-done` element until it reaches 100%.
+  2. Enforced a minimum 12-second floor per page before posting verification data.
+  3. Computed and transmitted the exact `time_spent` parameter relative to the page initialization timestamp.
+
+---
+
+## 4. Project Files & Structure
+
+- **`expandShrtslug.js`**: Core module containing the multi-hop resolution loop, Turnstile solver, timer synchronizer, and verify form submission logic.
+- **`script.js`**: CLI entrypoint with clean unix-friendly output (destination URL only on `stdout`) and optional `--debug` flag.
+- **`package.json`**: Dependency definitions (`puppeteer-real-browser`, `playwright-core`, etc.).
+- **`README.md`**: User-facing installation and usage documentation.
+- **`.gitignore`**: Excludes secrets (`.env`), screenshots, logs, and `node_modules`.
+
+---
+
+## 5. How to Run & Test
+
+### Basic CLI Usage
+```bash
+node script.js https://shrtslug.biz/94SDz
+```
+*Output:*
 ```text
-┌─────────────────────────────────────────────────────────────────────────────────┐
-│ UpCloud Ubuntu VPS (Singapore) — 94.237.64.148                                  │
-│                                                                                 │
-│  [Playwright Script]                                                            │
-│         │                                                                       │
-│         ▼                                                                       │
-│  wss://brd-customer-...@brd.superproxy.io:9222                                  │
-│         │                                                                       │
-│         ▼ (Resolved via /etc/hosts to 127.0.0.1)                                │
-│  [127.0.0.1:9222] (Local Loopback Listener)                                     │
-│         │                                                                       │
-│         ▼ (autossh client over ALLOWED Port 8080)                               │
-└─────────┼───────────────────────────────────────────────────────────────────────┘
-          │
-          │ Encrypted SSH Tunnel (Outbound Port 8080)
-          ▼
-┌─────────────────────────────────────────────────────────────────────────────────┐
-│ Alibaba Cloud Debian VPS (Beijing/Hangzhou) — 43.106.28.115                      │
-│                                                                                 │
-│  [sshd Listener on Port 8080 & Port 22]                                         │
-│         │                                                                       │
-│         ▼ (SSH Port Forwarding)                                                 │
-│  Forward to: brd.superproxy.io:9222 (Outbound Port 9222 UNRESTRICTED)            │
-│                                                                                 │
-│  ⚠️ CRITICAL NOTE: This server also runs a production Video Hosting Service on   │
-│     ports 80 & 443 (Nginx). DO NOT STOP, MODIFY, OR RESTART THE VIDEO SERVICE!   │
-└─────────┼───────────────────────────────────────────────────────────────────────┘
-          │
-          │ WebSocket over TLS (WSS)
-          ▼
-┌─────────────────────────────────────────────────────────────────────────────────┐
-│ Bright Data Scraping Browser API (brd.superproxy.io:9222)                       │
-│                                                                                 │
-│  - Receives request originating from Alibaba IP: 43.106.28.115                  │
-│  - Unblocks Ads (Unblocker.disableAdBlock)                                      │
-│  - Solves Captchas (Captcha.solve)                                              │
-│  - Rotates through US Residential IPs (e.g. Comcast Sacramento, CA)             │
-└─────────────────────────────────────────────────────────────────────────────────┘
+https://t.me/freejinis
 ```
 
----
-
-## 3. Detailed Root Causes & Technical Solutions
-
-### Issue A: UpCloud Trial Firewall (`TRIAL_FIREWALL`)
-- **Problem:** The UpCloud VPS is on a Trial plan. UpCloud locks the hypervisor firewall with `TRIAL_FIREWALL`. Outbound ports `22`, `9222`, etc. are dropped at the packet level (TCP SYN timeouts).
-- **Allowed Outbound Ports on UpCloud:** Only `80`, `443`, and `8080`.
-- **Solution:** 
-  1. Alibaba VPS `sshd` was configured to listen on **Port 8080** in addition to Port 22 (`Port 8080` in `/etc/ssh/sshd_config`).
-  2. UpCloud connects to Alibaba VPS on **Port 8080**, which bypasses the UpCloud trial block completely.
-
-### Issue B: SSH Password & Authentication
-- **Problem:** The root password was originally written as `Mauj1324@`, but the actual working password is `Muaj1324@`.
-- **Solution:** Generated a dedicated ED25519 SSH key on UpCloud (`/root/.ssh/id_ed25519`) and appended it to Alibaba VPS `~/.ssh/authorized_keys`. Key-based authentication is now 100% passwordless and reboot-proof.
-
-### Issue C: TLS Hostname Mismatch on CDP Tunnel
-- **Problem:** Connecting to `wss://...127.0.0.1:9222` causes Node.js TLS certificate verification to fail (`IP: 127.0.0.1 is not in cert altnames: *.superproxy.io`).
-- **Solution:** Added `127.0.0.1 brd.superproxy.io` to `/etc/hosts` on UpCloud.
-  - Playwright connects to `wss://...brd.superproxy.io:9222`.
-  - Node.js validates TLS certificate against `brd.superproxy.io` (Matches `*.superproxy.io` perfectly).
-  - The OS network stack routes the connection to `127.0.0.1:9222` (the local SSH tunnel).
-
-### Issue D: Bright Data IP Allowlist (`407 ip_forbidden`)
-- **Problem:** Bright Data Scraping Browser zones have an **IP Allowlist (Whitelist)**. Because the traffic exits through the Alibaba VPS, Bright Data sees the connection coming from `43.106.28.115`.
-- **Solution:** The IP **`43.106.28.115`** is whitelisted in the Bright Data Control Panel under zone `scraping_browser1`. If `407 ip_forbidden` ever occurs again, check the Bright Data IP Allowlist.
-
-### Issue E: GitHub SSH Block on Port 22
-- **Problem:** UpCloud drops outbound port 22, so `git push git@github.com:...` fails.
-- **Solution:** Configured `/root/.ssh/config` to route GitHub SSH over port `443` via `ssh.github.com`:
-  ```ini
-  Host github.com
-      Hostname ssh.github.com
-      Port 443
-      User git
-      IdentityFile /root/.ssh/id_ed25519
-  ```
-
----
-
-## 4. System Services & Files Reference
-
-### A. Tunnel Script: `/usr/local/bin/brightdata-tunnel.sh`
+### Verbose Debug Mode
 ```bash
-#!/bin/bash
-SSH_HOST="43.106.28.115"
-SSH_USER="root"
-SSH_PORT="${SSH_PORT:-8080}"
-KEY_PATH="/root/.ssh/id_ed25519"
-
-export AUTOSSH_GATETIME=0
-export AUTOSSH_POLL=30
-
-exec /usr/bin/autossh -M 0 \
-  -N \
-  -i "$KEY_PATH" \
-  -o "ServerAliveInterval=30" \
-  -o "ServerAliveCountMax=3" \
-  -o "StrictHostKeyChecking=no" \
-  -o "ExitOnForwardFailure=yes" \
-  -o "TCPKeepAlive=yes" \
-  -p "$SSH_PORT" \
-  -L 127.0.0.1:9222:brd.superproxy.io:9222 \
-  "${SSH_USER}@${SSH_HOST}"
+node script.js https://shrtslug.biz/94SDz --debug
 ```
 
-### B. Systemd Service: `/etc/systemd/system/brightdata-tunnel.service`
-- Enabled to auto-start on boot (`systemctl enable brightdata-tunnel.service`).
-- Auto-restarts on disconnect (`Restart=always`, `RestartSec=5`).
+### Programmatic Usage
+```javascript
+const { expandShrtslug } = require('./expandShrtslug');
 
-#### Management Commands:
-```bash
-# Check status
-systemctl status brightdata-tunnel.service
-
-# Restart tunnel
-systemctl restart brightdata-tunnel.service
-
-# View live logs
-journalctl -u brightdata-tunnel.service -f
-
-# Verify local listener
-ss -tulpn | grep 9222
-```
-
----
-
-## 5. Project Codebase Architecture
-
-- **`expandShrtslug.js`**:
-  - `expandShrtslug(shortUrl, options)`: Core async function.
-  - Automatically loads `.env` without third-party dependencies.
-  - Creates CDP session and executes `client.send('Unblocker.disableAdBlock')`.
-  - Simulates human behavior: curved mouse movements (`simulateHumanMouse`), randomized delays, and mouse scrolling.
-  - Invokes `client.send('Captcha.solve', { detectTimeout: 10000 })` via Bright Data's custom CDP domain.
-  - Intercepts network responses (3xx redirect headers and API JSON responses matching target URL keys).
-  - Handles "Continue for free" button with countdown polling (up to 15s).
-  - Retry logic: Maximum 2 retries (3 total attempts).
-  - Debug screenshots saved to `./debug_screenshots/` when debug is active.
-
-- **`script.js`**:
-  - CLI wrapper: `node script.js <url> [--debug]`.
-  - On success: Prints ONLY the final URL to `stdout`.
-  - On error: Prints `Error: Could not extract final URL after 2 retries` to `stderr`.
-
-- **`.env`**:
-  ```env
-  BRIGHT_DATA_AUTH="brd-customer-hl_e867ed62-zone-scraping_browser1:ks9ji5dbncwv"
-  BRIGHT_DATA_HOST="brd.superproxy.io:9222"
-  BRIGHT_DATA_ENDPOINT="wss://brd-customer-hl_e867ed62-zone-scraping_browser1:ks9ji5dbncwv@brd.superproxy.io:9222"
-  ```
-  *(Note: Never commit `.env` to Git. It is guarded by `.gitignore`)*.
-
----
-
-## 6. How to Test & Verify
-
-### Quick Tunnel Verification
-```bash
-python3 -c "
-import socket
-s = socket.socket()
-s.settimeout(5)
-s.connect(('127.0.0.1', 9222))
-print('TUNNEL ALIVE!')
-s.close()
-"
-```
-
-### Full Scraping Browser Test
-```bash
-node -e "
-const { chromium } = require('playwright-core');
-const auth = 'brd-customer-hl_e867ed62-zone-scraping_browser1:ks9ji5dbncwv';
 (async () => {
-  const browser = await chromium.connectOverCDP('wss://' + auth + '@brd.superproxy.io:9222');
-  const page = await browser.newPage();
-  await page.goto('http://lumtest.com/myip.json');
-  console.log(await page.textContent('body'));
-  await browser.close();
+  const finalUrl = await expandShrtslug('https://shrtslug.biz/94SDz');
+  console.log('Final URL:', finalUrl);
 })();
-"
-```
-
-### Running Shortlink Expansion
-```bash
-# Production mode (clean stdout)
-node script.js https://shrtslug.biz/xxxxx
-
-# Debug mode (verbose logs + screenshots)
-node script.js https://shrtslug.biz/xxxxx --debug
 ```
 
 ---
 
-## 7. Rules of Engagement for Future Agents
+## 6. Maintenance Rules
 
-1. **DO NOT TOUCH ALIBABA VPS SERVICES:**
-   The Alibaba VPS (`43.106.28.115`) hosts an active video service on ports 80/443. Never restart Nginx or alter web configurations there.
-2. **MAINTAIN HOSTS ENTRY:**
-   Ensure `/etc/hosts` retains `127.0.0.1 brd.superproxy.io` on UpCloud VPS. If this entry is removed, TLS verification will fail.
-3. **PRESERVE .GITIGNORE:**
-   Keep `.env` in `.gitignore` to prevent leaking Bright Data or Alibaba VPS credentials to public GitHub repositories.
+1. **Keep Secrets Out of Version Control**: Ensure `.env` is never committed.
+2. **Preserve Clean Output**: `stdout` must remain reserved strictly for the destination URL in non-debug mode.
