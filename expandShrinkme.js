@@ -56,8 +56,6 @@ function getProxy(targetCountry = null, slotId = null) {
   if (poolProxy) return poolProxy;
 
   // Fallback to proxies.txt
-
-  // Fallback to proxies.txt
   try {
     if (fs.existsSync(PROXIES_FILE)) {
       const lines = fs.readFileSync(PROXIES_FILE, 'utf-8').split('\n');

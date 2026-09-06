@@ -443,18 +443,122 @@ process.on('SIGTERM', () => handleShutdown('SIGTERM'));
 let globalLinkIndex = 0;
 let currentCycle = 1;
 
+// ==========================================
+// ANTI-SAME-SITE LINK INTERLEAVER
+// Ensures consecutive slots never pick links from the same website
+// ==========================================
+
+let _interleavedLinks = [];      // cached interleaved order
+let _lastLinksFingerprint = '';   // to detect links.txt changes
+
 /**
- * Thread-safe atomic link distributor for worker slots
+ * Extracts the website domain group from a URL (e.g. "gplinks.co", "droplink.co")
+ * @param {string} url
+ * @returns {string}
+ */
+function getLinkDomain(url) {
+  try {
+    const u = new URL(url);
+    return u.hostname.toLowerCase();
+  } catch {
+    return 'unknown';
+  }
+}
+
+/**
+ * Interleaves links by domain in round-robin fashion so that
+ * consecutive links always come from different websites.
+ *
+ * Example: if we have gplinks x10, droplink x10, shrinkme x10, ouo x10
+ * Output: gplinks[0], droplink[0], shrinkme[0], ouo[0], gplinks[1], droplink[1], ...
+ *
+ * @param {string[]} links - raw links from links.txt
+ * @returns {string[]} - interleaved links
+ */
+function interleaveByDomain(links) {
+  // Group links by their domain
+  const domainGroups = new Map();
+  for (const link of links) {
+    const domain = getLinkDomain(link);
+    if (!domainGroups.has(domain)) {
+      domainGroups.set(domain, []);
+    }
+    domainGroups.get(domain).push(link);
+  }
+
+  // Shuffle the domain order randomly so it's not always the same starting site
+  const domainKeys = [...domainGroups.keys()];
+  for (let i = domainKeys.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [domainKeys[i], domainKeys[j]] = [domainKeys[j], domainKeys[i]];
+  }
+
+  // Also shuffle links within each domain group
+  for (const [, groupLinks] of domainGroups) {
+    for (let i = groupLinks.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [groupLinks[i], groupLinks[j]] = [groupLinks[j], groupLinks[i]];
+    }
+  }
+
+  // Round-robin interleave across domains
+  const result = [];
+  const iterators = domainKeys.map(k => ({ domain: k, links: domainGroups.get(k), idx: 0 }));
+  let remaining = links.length;
+
+  while (remaining > 0) {
+    for (const iter of iterators) {
+      if (iter.idx < iter.links.length) {
+        result.push(iter.links[iter.idx]);
+        iter.idx++;
+        remaining--;
+      }
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Gets the interleaved link list, regenerating only when links.txt content changes
+ * @returns {string[]}
+ */
+function getInterleavedLinks() {
+  const rawLinks = readLinks(LINKS_FILE);
+  const fingerprint = rawLinks.join('|');
+
+  if (fingerprint !== _lastLinksFingerprint || _interleavedLinks.length === 0) {
+    _interleavedLinks = interleaveByDomain(rawLinks);
+    _lastLinksFingerprint = fingerprint;
+    if (_interleavedLinks.length > 0) {
+      logInfo(`[LinkDistributor] Interleaved ${_interleavedLinks.length} links across ${new Set(rawLinks.map(getLinkDomain)).size} domains to prevent same-site collisions.`);
+    }
+    // Reset index on re-shuffle to avoid out-of-bounds
+    if (globalLinkIndex >= _interleavedLinks.length) {
+      globalLinkIndex = 0;
+    }
+  }
+
+  return _interleavedLinks;
+}
+
+/**
+ * Thread-safe atomic link distributor for worker slots.
+ * Links are interleaved by domain so consecutive slots never pick the same website.
  * @returns {{ link: string, cycle: number, linkIndex: number, totalLinks: number } | null}
  */
 function getNextLink() {
-  const links = readLinks(LINKS_FILE);
+  let links = getInterleavedLinks();
   if (links.length === 0) {
     return null;
   }
   if (globalLinkIndex >= links.length) {
     globalLinkIndex = 0;
     currentCycle++;
+    // Re-shuffle on each new cycle for extra randomness
+    _lastLinksFingerprint = '';
+    links = getInterleavedLinks();
+    if (links.length === 0) return null;
   }
   const link = links[globalLinkIndex];
   const item = {
@@ -623,8 +727,34 @@ async function runSlot(slotId) {
       }
 
       if (typeof finalUrl === 'string' && finalUrl.trim().length > 0) {
+        const trimmed = finalUrl.trim();
+        // Reject browser error pages, blank pages, and data URIs as false successes
+        if (trimmed.startsWith('chrome-error://') || trimmed.startsWith('chrome://') ||
+            trimmed.includes('about:blank') || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) {
+          throw new Error(`Browser returned invalid page instead of destination: ${trimmed.substring(0, 80)}`);
+        }
+        // Must be a valid HTTP or HTTPS URL
+        if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
+          throw new Error(`Invalid non-HTTP destination URL: ${trimmed.substring(0, 80)}`);
+        }
+        // Reject if still on the shortener domain (e.g. ouo.io, ouo.press, gplinks, droplink, shrinkme)
+        try {
+          const u = new URL(trimmed);
+          const linkDomain = getLinkDomain(link);
+          const destDomain = u.hostname.toLowerCase();
+          if (destDomain === linkDomain ||
+              destDomain.includes('ouo.io') || destDomain.includes('ouo.press') ||
+              destDomain.includes('shrinkme.click') || destDomain.includes('shrinkme.io') ||
+              destDomain.includes('gplinks.co') || destDomain.includes('droplink.co')) {
+            throw new Error(`Returned URL is still on shortener domain (${destDomain}): ${trimmed}`);
+          }
+        } catch (urlErr) {
+          if (urlErr.message.includes('Returned URL is still on shortener domain')) {
+            throw urlErr;
+          }
+        }
         isSuccess = true;
-        finalResult = finalUrl.trim();
+        finalResult = trimmed;
       } else {
         throw new Error('Link expansion returned an empty response');
       }

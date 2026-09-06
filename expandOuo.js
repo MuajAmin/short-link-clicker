@@ -42,6 +42,33 @@ function extractToken(url) {
 }
 
 /**
+ * Check if a URL belongs to ouo shortener domain
+ */
+function isOuoDomain(url) {
+  if (!url || typeof url !== 'string') return false;
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    return host.includes('ouo.io') || host.includes('ouo.press');
+  } catch {
+    return url.includes('ouo.io') || url.includes('ouo.press');
+  }
+}
+
+/**
+ * Validates that a destination URL is a real external HTTP(S) URL
+ */
+function isValidExternalUrl(url) {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) return false;
+  if (trimmed.startsWith('chrome-error://') || trimmed.startsWith('chrome://')) return false;
+  if (trimmed.includes('about:blank') || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) return false;
+  if (isOuoDomain(trimmed)) return false;
+  return true;
+}
+
+/**
  * Load Bright Data Scraping Browser WebSocket endpoint from pool
  */
 function getScrapingBrowserConfig(targetCountry = null, slotId = null) {
@@ -168,12 +195,82 @@ async function expandOuo(shortlinkUrl, options = {}) {
     log(`[Step 1] Navigating to ${initialUrl}...`);
     await page.goto(initialUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
 
-    // Check for Cloudflare Turnstile on Step 1
-    log(`[Step 1] Page loaded ("${await page.title()}"). Waiting for Cloudflare Turnstile resolution...`);
-    await page.waitForSelector('#form-captcha', { timeout: 30000 });
+    // Detect and solve Cloudflare challenge before looking for #form-captcha
+    log(`[Step 1] Page loaded ("${await page.title().catch(() => '')}"). Checking for Cloudflare challenge...`);
 
+    // Trigger Captcha.solve early via CDP (non-blocking) — this handles both
+    // Cloudflare interstitial challenges AND Turnstile captchas on the form page
+    const cdpCaptcha = await page.createCDPSession().catch(() => null);
+    if (cdpCaptcha) {
+      cdpCaptcha.send('Captcha.solve', { detectTimeout: 45000 }).then(res => {
+        log(`[Step 1] Captcha.solve response: ${JSON.stringify(res)}`);
+      }).catch(err => {
+        log(`[Step 1] Captcha.solve note: ${err.message}`);
+      });
+    }
+
+    // Wait for #form-captcha to appear — with Cloudflare challenge handling
+    // If CF challenge is present, the page will auto-reload after solving,
+    // so we poll for the form instead of a hard waitForSelector
+    let formFound = false;
+    const formWaitStart = Date.now();
+    const formWaitMaxMs = 60000; // 60s total (CF challenge can take 15-30s)
+
+    while (Date.now() - formWaitStart < formWaitMaxMs) {
+      const pageState = await page.evaluate(() => {
+        const form = document.querySelector('#form-captcha');
+        const isCfChallenge = !!(
+          document.querySelector('#challenge-running') ||
+          document.querySelector('#challenge-stage') ||
+          document.querySelector('.challenge-platform') ||
+          document.querySelector('#cf-challenge-running') ||
+          document.title.toLowerCase().includes('just a moment') ||
+          document.title.toLowerCase().includes('attention required')
+        );
+        return {
+          hasForm: !!form,
+          isCfChallenge,
+          title: document.title,
+          url: window.location.href
+        };
+      }).catch(() => ({ hasForm: false, isCfChallenge: false, title: '', url: '' }));
+
+      if (pageState.hasForm) {
+        formFound = true;
+        log(`[Step 1] #form-captcha found! (${((Date.now() - formWaitStart) / 1000).toFixed(1)}s)`);
+        break;
+      }
+
+      if (pageState.isCfChallenge) {
+        log(`[Step 1] Cloudflare challenge detected ("${pageState.title}"), waiting for auto-solve...`);
+      }
+
+      // Check if page navigated away from challenge to actual ouo.io page
+      if (pageState.url.includes('ouo.io') && !pageState.isCfChallenge && !pageState.hasForm) {
+        // Page loaded but form not found yet — wait a bit more for DOM render
+        log(`[Step 1] On ouo.io page but form not yet rendered, waiting...`);
+      }
+
+      await new Promise(r => setTimeout(r, 1500));
+    }
+
+    if (!formFound) {
+      // Last resort: try reloading the page in case CF challenge passed but DOM didn't update
+      log(`[Step 1] Form not found after ${(formWaitMaxMs/1000)}s. Attempting page reload...`);
+      await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+      await page.waitForSelector('#form-captcha, form[action*="ouo"]', { timeout: 15000 }).catch(() => {});
+      formFound = await page.$('#form-captcha').then(el => !!el).catch(() => false);
+
+      if (!formFound) {
+        const finalTitle = await page.title().catch(() => '');
+        const finalUrl = page.url();
+        throw new Error(`ouo.io #form-captcha not found after Cloudflare challenge (title="${finalTitle}", url=${finalUrl})`);
+      }
+    }
+
+    // Wait for Turnstile token to be populated inside the form
     let turnstileSolved = false;
-    for (let i = 0; i < 25; i++) {
+    for (let i = 0; i < 30; i++) {
       const turnstileVal = await page.$eval('input[name="cf-turnstile-response"]', el => el.value).catch(() => '');
       if (turnstileVal && turnstileVal.length > 5) {
         turnstileSolved = true;
@@ -207,17 +304,46 @@ async function expandOuo(shortlinkUrl, options = {}) {
 
     // Step 2: ouo.io/go/<token> Countdown
     log(`[Step 2] Arrived at: ${page.url()}`);
-    log(`[Step 2] Waiting for 3-second countdown and "GET LINK" button...`);
+    log(`[Step 2] Waiting for countdown and "GET LINK" button...`);
+
+    // Trigger Captcha.solve for Step 2 page as well (may have another Turnstile)
+    if (cdpCaptcha) {
+      cdpCaptcha.send('Captcha.solve', { detectTimeout: 30000 }).catch(() => {});
+    }
 
     let getLinkReady = false;
-    for (let i = 0; i < 20; i++) {
-      const btnText = await page.$eval('#btn-main, #form-captcha button, #form-captcha input[type=submit]', el => el.innerText || el.value).catch(() => '');
-      const btnDisabled = await page.$eval('#btn-main, #form-captcha button, #form-captcha input[type=submit]', el => el.disabled || el.classList.contains('disabled')).catch(() => false);
+    for (let i = 0; i < 35; i++) {
+      // Check if still on Cloudflare challenge
+      const isCf = await page.evaluate(() =>
+        !!(document.querySelector('#challenge-running') ||
+           document.querySelector('#challenge-stage') ||
+           document.title.toLowerCase().includes('just a moment'))
+      ).catch(() => false);
 
-      if (btnText.toUpperCase().includes('GET LINK') && !btnDisabled) {
-        getLinkReady = true;
-        log(`[Step 2] "GET LINK" button is ready! (Text: "${btnText}")`);
-        break;
+      if (isCf) {
+        log(`[Step 2] Cloudflare challenge still active, waiting...`);
+        await new Promise(r => setTimeout(r, 1500));
+        continue;
+      }
+
+      // Check button text, disabled status, and x-token value
+      const status = await page.evaluate(() => {
+        const btn = document.querySelector('#btn-main, #form-go button, #form-captcha button, button[type=submit]');
+        const xToken = document.querySelector('#x-token, input[name="x-token"]');
+        const btnText = btn ? (btn.innerText || btn.value || '') : '';
+        const btnDisabled = btn ? (btn.disabled || btn.classList.contains('disabled')) : true;
+        const hasXToken = !!(xToken && xToken.value && xToken.value.length > 5);
+        return { btnText, btnDisabled, hasXToken };
+      }).catch(() => ({ btnText: '', btnDisabled: true, hasXToken: false }));
+
+      if (status.btnText.toUpperCase().includes('GET LINK') && !status.btnDisabled) {
+        if (status.hasXToken) {
+          getLinkReady = true;
+          log(`[Step 2] "GET LINK" button is ready and x-token is populated! (Text: "${status.btnText}")`);
+          break;
+        } else {
+          log(`[Step 2] "GET LINK" button active, waiting for reCAPTCHA x-token to populate... (${i}s)`);
+        }
       }
       await new Promise(r => setTimeout(r, 1000));
     }
@@ -228,12 +354,61 @@ async function expandOuo(shortlinkUrl, options = {}) {
 
     // Step 3: Trigger GET LINK to reach destination URL
     log(`[Step 3] Submitting final form to resolve destination URL...`);
+
+    // Capture destination URL via frame navigation BEFORE chrome-error can replace it
+    let capturedDestUrl = null;
+    const frameNavHandler = (frame) => {
+      try {
+        if (frame === page.mainFrame()) {
+          const u = frame.url();
+          if (isValidExternalUrl(u)) {
+            capturedDestUrl = u;
+            log(`[Step 3] Captured destination URL via frame navigation: ${u}`);
+          }
+        }
+      } catch (_) {}
+    };
+    page.on('framenavigated', frameNavHandler);
+
+    // Also capture via redirect Location header or navigation response
+    const responseHandler = (response) => {
+      try {
+        const status = response.status();
+        const headers = response.headers();
+        const locationHeader = headers['location'];
+
+        // 1. Capture 3xx redirect Location header (e.g. 302 from /xreallcygo/<token> -> destination)
+        if (status >= 300 && status < 400 && locationHeader) {
+          if (isValidExternalUrl(locationHeader)) {
+            if (!capturedDestUrl) {
+              capturedDestUrl = locationHeader;
+              log(`[Step 3] Captured destination URL via redirect Location header (HTTP ${status}): ${locationHeader}`);
+            }
+          }
+        }
+
+        // 2. Capture main frame 200 navigation response
+        if (status === 200) {
+          const u = response.url();
+          const req = response.request();
+          const isNav = req && (typeof req.isNavigationRequest === 'function' ? req.isNavigationRequest() : false);
+          if (isNav && isValidExternalUrl(u)) {
+            if (!capturedDestUrl) {
+              capturedDestUrl = u;
+              log(`[Step 3] Captured destination URL via main frame response (HTTP 200): ${u}`);
+            }
+          }
+        }
+      } catch (_) {}
+    };
+    page.on('response', responseHandler);
+
     const navFinal = page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 35000 }).catch(e => {
       log(`[Step 3] Final navigation note: ${e.message}`);
     });
 
     await page.evaluate(() => {
-      const form = document.querySelector('#form-captcha');
+      const form = document.querySelector('#form-go, #form-captcha');
       if (form) {
         form.submit();
       } else {
@@ -244,12 +419,38 @@ async function expandOuo(shortlinkUrl, options = {}) {
 
     await navFinal;
 
+    // Clean up listeners
+    page.off('framenavigated', frameNavHandler);
+    page.off('response', responseHandler);
+
     // Settle destination URL
     await new Promise(r => setTimeout(r, 2000));
-    const destinationUrl = page.url();
+    let destinationUrl = page.url();
 
-    if (!destinationUrl || destinationUrl.includes('ouo.io/go') || destinationUrl.includes('ouo.io/xreallnk')) {
-      throw new Error(`Failed to resolve destination URL from ouo.io (stuck on ${destinationUrl})`);
+    // If browser landed on chrome-error, ouo internal page, blank or data URI, recover real destination URL
+    if (!isValidExternalUrl(destinationUrl)) {
+      // Fallback 1: Use URL captured from framenavigated/response events
+      if (capturedDestUrl && isValidExternalUrl(capturedDestUrl)) {
+        log(`[Step 3] Browser landed on invalid page (${destinationUrl}). Using captured redirect URL: ${capturedDestUrl}`);
+        destinationUrl = capturedDestUrl;
+      } else {
+        // Fallback 2: Extract URL from chrome-error page body text
+        const extractedUrl = await page.evaluate(() => {
+          const body = document.body ? document.body.innerText : '';
+          const match = body.match(/https?:\/\/[^\s<>"']+/);
+          return match ? match[0] : null;
+        }).catch(() => null);
+
+        if (extractedUrl && isValidExternalUrl(extractedUrl)) {
+          log(`[Step 3] Extracted destination URL from error page body: ${extractedUrl}`);
+          destinationUrl = extractedUrl;
+        }
+      }
+    }
+
+    // Final strict validation
+    if (!isValidExternalUrl(destinationUrl)) {
+      throw new Error(`Failed to resolve valid external destination URL from ouo (got "${destinationUrl}")`);
     }
 
     const durationMs = Date.now() - startTime;
