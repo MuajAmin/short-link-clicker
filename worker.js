@@ -28,6 +28,7 @@ const { expandGplinks } = require('./expandGplinks');
 const { expandDroplink, isDroplink } = require('./expandDroplink');
 const { expandShrinkme, isShrinkme } = require('./expandShrinkme');
 const { expandOuo, isOuo } = require('./expandOuo');
+const bdPool = require('./brightDataPool');
 
 /**
  * Expand shortlinks using the appropriate provider engine (GPLinks, Droplink, ShrinkMe, or ouo.io)
@@ -660,16 +661,24 @@ async function runSlot(slotId) {
     stats.currentStatus.linkIndex = item.linkIndex;
     stats.currentStatus.totalLinks = item.totalLinks;
 
+    // Determine engine mode for this slot (supports Dual Mode: Odd = Cloud SBR, Even = Local Proxy)
+    const globalMode = (process.env.BROWSER_MODE || 'scraping_browser').toLowerCase();
+    const slotEngineMode = globalMode === 'dual'
+      ? (slotId % 2 === 1 ? 'scraping_browser' : 'local')
+      : globalMode;
+    const modeTag = slotEngineMode === 'scraping_browser' ? '☁️ Cloud API' : '🖥️ Local Proxy';
+    slot.mode = slotEngineMode;
+
     // Allocate an anti-collision country exclusively for this slot
     let targetCountry = allocateCountryForSlot(slotId);
     const otherActiveList = [...activeSlotCountries.entries()]
       .filter(([id]) => id !== slotId)
       .map(([id, c]) => `Slot #${id}:${c.toUpperCase()}`)
       .join(', ');
-    logInfo(`[Slot #${slotId}] Country allocated: ${targetCountry ? targetCountry.toUpperCase() : 'ANY'} (Other active: ${otherActiveList || 'None'})`);
+    logInfo(`[Slot #${slotId}] Country: ${targetCountry ? targetCountry.toUpperCase() : 'ANY'} | Engine: ${modeTag} (Other active: ${otherActiveList || 'None'})`);
 
     activeResolvingCount++;
-    logInfo(`[Slot #${slotId}] Processing link [${item.linkIndex}/${item.totalLinks}]: ${colors.bold}${currentLink}${colors.reset}`);
+    logInfo(`[Slot #${slotId}] [${modeTag}] Processing link [${item.linkIndex}/${item.totalLinks}]: ${colors.bold}${currentLink}${colors.reset}`);
 
     let isSuccess = false;
     let finalResult = '';
@@ -678,6 +687,7 @@ async function runSlot(slotId) {
 
     try {
       const CLICK_TIMEOUT_MS = 270000;
+      const failedAccountIds = [];
 
       const attemptExpand = async (countryToUse = targetCountry) => {
         let timeoutHandle;
@@ -685,7 +695,15 @@ async function runSlot(slotId) {
           timeoutHandle = setTimeout(() => reject(new Error('Click resolution timed out after 270s')), CLICK_TIMEOUT_MS);
         });
         return await Promise.race([
-          expandLink(currentLink, { debug: true, fullResult: true, context: expandContext, country: countryToUse, slotId }),
+          expandLink(currentLink, {
+            debug: true,
+            fullResult: true,
+            context: expandContext,
+            country: countryToUse,
+            slotId,
+            mode: slotEngineMode,
+            excludeAccountIds: failedAccountIds
+          }),
           timeoutPromise
         ]).finally(() => {
           clearTimeout(timeoutHandle);
@@ -696,23 +714,65 @@ async function runSlot(slotId) {
       try {
         expandOutput = await attemptExpand(targetCountry);
       } catch (firstErr) {
-        const isRetryable = firstErr.message && (
-          firstErr.message.includes('IP address changed') ||
-          firstErr.message.includes('Timed out waiting for destination link') ||
-          firstErr.message.includes('timed out') ||
-          firstErr.message.includes('Turnstile solver failed') ||
-          firstErr.message.includes('Publisher flow did not redirect') ||
-          firstErr.message.includes('Cloudflare challenge page') ||
-          firstErr.message.includes('challenge-platform')
+        const isAccountError = firstErr.message && (
+          firstErr.message.includes('407') ||
+          firstErr.message.includes('Zone not found') ||
+          firstErr.message.includes('Proxy Authentication Required') ||
+          firstErr.message.includes('suspended') ||
+          firstErr.message.includes('Failed] ') ||
+          firstErr.message.includes('ERR_TUNNEL_CONNECTION_FAILED') ||
+          firstErr.message.includes('ERR_PROXY_CONNECTION_FAILED')
         );
-        if (isRetryable && isRunning && !isPaused) {
-          logWarning(`[Slot #${slotId}] Attempt failed on ${currentLink} (${firstErr.message}). Retrying once with fresh session in 5s...`);
-          await slotSleep(slotId, 5000);
+
+        if (isAccountError && isRunning && !isPaused) {
+          let badAccountId = expandContext.proxyDetails ? expandContext.proxyDetails.accountId : null;
+          if (!badAccountId) {
+            const accMatch = firstErr.message.match(/Account #(\d+)/i);
+            if (accMatch) badAccountId = parseInt(accMatch[1], 10);
+          }
+          if (!badAccountId) {
+            const fallbackAcc = bdPool.selectAccount(slotId);
+            if (fallbackAcc) badAccountId = fallbackAcc.id;
+          }
+
+          if (badAccountId) {
+            bdPool.markAccountFailed(badAccountId, firstErr.message);
+            failedAccountIds.push(badAccountId);
+          }
+
+          const altAcc = bdPool.selectAccount(slotId, failedAccountIds);
+          const altName = altAcc ? altAcc.name : 'Alternative account';
+          logWarning(`[Slot #${slotId}] Account #${badAccountId || '?'} failed (${firstErr.message}). 🔄 Auto-Failover: Retrying immediately with ${altName}...`);
+          tgBot.sendMessage(
+            `⚠️ <b>Auto-Failover Activated</b> [Slot #${slotId}]\n` +
+            `❌ Account #${badAccountId || '?'} failed: <code>${firstErr.message.slice(0, 120)}</code>\n` +
+            `🔄 Auto-switched to: <b>${altName}</b>\n` +
+            `📎 Link: <code>${currentLink}</code>`
+          ).catch(() => {});
+
+          await slotSleep(slotId, 3000);
           expandContext = {};
           targetCountry = allocateCountryForSlot(slotId);
           expandOutput = await attemptExpand(targetCountry);
         } else {
-          throw firstErr;
+          const isRetryable = firstErr.message && (
+            firstErr.message.includes('IP address changed') ||
+            firstErr.message.includes('Timed out waiting for destination link') ||
+            firstErr.message.includes('timed out') ||
+            firstErr.message.includes('Turnstile solver failed') ||
+            firstErr.message.includes('Publisher flow did not redirect') ||
+            firstErr.message.includes('Cloudflare challenge page') ||
+            firstErr.message.includes('challenge-platform')
+          );
+          if (isRetryable && isRunning && !isPaused) {
+            logWarning(`[Slot #${slotId}] Attempt failed on ${currentLink} (${firstErr.message}). Retrying once with fresh session in 5s...`);
+            await slotSleep(slotId, 5000);
+            expandContext = {};
+            targetCountry = allocateCountryForSlot(slotId);
+            expandOutput = await attemptExpand(targetCountry);
+          } else {
+            throw firstErr;
+          }
         }
       }
 
@@ -807,6 +867,9 @@ async function runSlot(slotId) {
 
     if (isSuccess) {
       stats.successes += 1;
+      if (expandContext.proxyDetails && expandContext.proxyDetails.accountId) {
+        bdPool.markAccountHealthy(expandContext.proxyDetails.accountId);
+      }
       logSuccess(`[Slot #${slotId}] [#${stats.totalAttempts}] ${currentLink} -> ${colors.bold}${finalResult}${colors.reset} (${(durationMs / 1000).toFixed(1)}s)`);
       tgBot.sendClickSuccess({
         attempt: stats.totalAttempts,
@@ -837,10 +900,11 @@ async function runSlot(slotId) {
       });
     }
 
-    // Print stats summary every STATS_INTERVAL clicks
+    // Print stats summary every STATS_INTERVAL clicks & poll account balances
     if (stats.totalAttempts % STATS_INTERVAL === 0) {
       printStatsSummary(false);
       tgBot.sendStatsSummary();
+      bdPool.checkAllAccountBalances().catch(() => {});
     }
 
     // Safe memory cleanup if no other slot is actively resolving
@@ -871,6 +935,14 @@ async function runWorker() {
   logInfo(`Earnings Log:       ${EARNINGS_LOG}`);
   logInfo(`Parallel Slots:     ${CONCURRENCY} workers`);
   logInfo(`Random Delay Range: ${MIN_DELAY_SEC}s - ${MAX_DELAY_SEC}s`);
+
+  // Initialize and check Bright Data account balances
+  try {
+    const balances = await bdPool.checkAllAccountBalances();
+    const balanceSummary = balances.map(b => `${b.name}: ${b.balance !== null ? '$' + b.balance.toFixed(2) : 'Active'}`).join(' | ');
+    logInfo(`Bright Data Pool: ${balances.length} accounts loaded (${balanceSummary})`);
+  } catch (_) {}
+
   logInfo('Starting worker pool. Press Ctrl+C to stop gracefully.\n');
 
   // Connect tgBot to worker stats and controls

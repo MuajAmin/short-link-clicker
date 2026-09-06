@@ -21,6 +21,7 @@ const fs = require('fs');
 const path = require('path');
 const https = require('https');
 const { execSync } = require('child_process');
+const bdPool = require('./brightDataPool');
 
 // ═══════════════════════════════════════════════════
 // PATHS & CONFIG
@@ -262,11 +263,11 @@ ${stateIcon} <b>Status:</b> ${state}  ·  ⏰ ${uptime}
         { text: '🎮 Control', callback_data: 'worker_control' }
       ],
       [
-        { text: '⚙️ Settings', callback_data: 'settings' },
+        { text: '💳 Balances', callback_data: 'proxy_balances' },
         { text: '💰 Earnings', callback_data: 'earnings' }
       ],
       [
-        { text: '🖥️ System', callback_data: 'sysinfo' },
+        { text: '⚙️ Settings', callback_data: 'settings' },
         { text: '📋 Logs', callback_data: 'log_export' }
       ],
       [
@@ -377,8 +378,9 @@ ${topCountries || '  No data yet'}
           slotEmoji = '⚪';
           slotStateDesc = 'Idle';
         }
+        const modeTag = slot.mode === 'local' ? ' [🖥️ Proxy]' : (slot.mode === 'scraping_browser' ? ' [☁️ SBR]' : '');
         const shortLink = slot.link ? (slot.link.length > 30 ? slot.link.slice(0, 27) + '...' : slot.link) : 'None';
-        return `│ <b>Slot #${slot.id}</b>: ${slotEmoji} ${slotStateDesc}\n│   └ <code>${shortLink}</code>`;
+        return `│ <b>Slot #${slot.id}</b>: ${slotEmoji} ${slotStateDesc}${modeTag}\n│   └ <code>${shortLink}</code>`;
       }).join('\n') + '\n└──────────────────────────────┘\n';
     }
 
@@ -757,6 +759,37 @@ ${statusIcon} <b>Status:</b> ${statusText}
 🕐 <b>Time:</b> ${time}`;
   }
 
+  // ──── PROXY BALANCES & HEALTH ────
+  async getProxyBalancesText() {
+    try {
+      await bdPool.checkAllAccountBalances();
+      const statusList = bdPool.getAccountHealthStatus();
+
+      const rows = statusList.map(acc => {
+        const balStr = acc.balance !== null ? `$${acc.balance.toFixed(2)}` : '<i>Active</i>';
+        const healthEmoji = acc.isHealthy ? '🟢' : '🔴';
+        const statusLabel = acc.isHealthy ? 'LIVE' : `FAILOVER (${acc.cooldownMinutesRemaining}m)`;
+        const reason = acc.failReason ? `\n   └ ⚠️ <i>${acc.failReason}</i>` : '';
+        return `│ ${healthEmoji} <b>${acc.name}:</b> <b>${balStr}</b> [${statusLabel}]${reason}`;
+      }).join('\n');
+
+      return `\
+╔══════════════════════════════════════╗
+║     💳 <b>BRIGHT DATA BALANCES & POOL</b>    ║
+╚══════════════════════════════════════╝
+
+┌────── <b>Configured Accounts (${statusList.length})</b> ──────┐
+${rows}
+└──────────────────────────────┘
+
+🛡️ <b>Auto-Failover:</b> <code>Active</code>
+🔄 <b>Cooldown:</b> <code>15 Minutes Auto-Probe</code>
+💡 <i>Balances refresh automatically on each check.</i>`;
+    } catch (err) {
+      return `❌ Failed to query balances: ${err.message}`;
+    }
+  }
+
   // ──── SYSTEM INFO ────
   getSysInfoText() {
     const memUsage = process.memoryUsage();
@@ -946,6 +979,18 @@ ${statusIcon} <b>Status:</b> ${statusText}
           ]);
           await this.answerCallback(callbackQuery.id, '🟢 Status refreshed');
           break;
+
+        case 'proxy_balances': {
+          await this.answerCallback(callbackQuery.id, '💳 Fetching balances...', false);
+          const balText = await this.getProxyBalancesText();
+          await this.editMessage(chatId, msgId, balText, [
+            [
+              { text: '🔄 Refresh Balances', callback_data: 'proxy_balances' },
+              { text: '« Back to Menu', callback_data: 'main_menu' }
+            ]
+          ]);
+          break;
+        }
 
         // ──── LINKS MENU ────
         case 'links_menu':
@@ -1385,6 +1430,18 @@ ${statusIcon} <b>Status:</b> ${statusText}
           [{ text: '🏠 Main Menu', callback_data: 'main_menu' }]
         ]);
         break;
+
+      case '/balance':
+      case '/balances': {
+        const balText = await this.getProxyBalancesText();
+        await this.sendMessageWithKeyboard(balText, [
+          [
+            { text: '🔄 Refresh Balances', callback_data: 'proxy_balances' },
+            { text: '🏠 Main Menu', callback_data: 'main_menu' }
+          ]
+        ]);
+        break;
+      }
 
       case '/stats':
         await this.sendMessageWithKeyboard(this.getDashboardText(), [

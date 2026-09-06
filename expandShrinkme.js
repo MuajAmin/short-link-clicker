@@ -51,8 +51,8 @@ const bdPool = require('./brightDataPool');
 /**
  * Load proxy from Bright Data pool first, then fall back to proxies.txt
  */
-function getProxy(targetCountry = null, slotId = null) {
-  const poolProxy = bdPool.getProxyConfig(targetCountry, slotId);
+function getProxy(targetCountry = null, slotId = null, excludeAccountIds = []) {
+  const poolProxy = bdPool.getProxyConfig(targetCountry, slotId, excludeAccountIds);
   if (poolProxy) return poolProxy;
 
   // Fallback to proxies.txt
@@ -339,7 +339,8 @@ async function _expandShrinkmeOnce(shortlinkUrl, options = {}, attempt = 1) {
 
   // Proxy Configuration
   const slotId = options.slotId || null;
-  const proxyConfig = options.proxy || getProxy(options.country || null, slotId);
+  const excludeAccountIds = options.excludeAccountIds || [];
+  const proxyConfig = options.proxy || getProxy(options.country || null, slotId, excludeAccountIds);
   let proxyAgent = null;
   if (proxyConfig && proxyConfig.proxy) {
     const p = proxyConfig.proxy;

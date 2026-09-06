@@ -110,13 +110,13 @@ function fetchProxyIpInfo(proxy) {
 /**
  * Load proxy from Bright Data pool first, then fall back to proxies.txt
  */
-function getProxy(targetCountry = null, slotId = null) {
-  const poolProxy = bdPool.getProxyConfig(targetCountry, slotId);
+function getProxy(targetCountry = null, slotId = null, excludeAccountIds = []) {
+  const poolProxy = bdPool.getProxyConfig(targetCountry, slotId, excludeAccountIds);
   if (poolProxy) return poolProxy;
 
   // Fallback to proxies.txt file
   try {
-    if (!fs.existsSync(PROXIES_FILE)) return { proxy: null, source: 'direct', country: 'DIRECT', sessionId: 'none' };
+    if (!fs.existsSync(PROXIES_FILE)) return { proxy: null, source: 'direct', country: 'DIRECT', sessionId: 'none', accountId: null };
     const lines = fs.readFileSync(PROXIES_FILE, 'utf-8').split('\n');
     const proxies = [];
 
@@ -139,18 +139,18 @@ function getProxy(targetCountry = null, slotId = null) {
 
     if (proxies.length > 0) {
       const picked = proxies[Math.floor(Math.random() * proxies.length)];
-      return { proxy: picked, source: 'proxies.txt', country: 'PROXY_FILE', sessionId: 'manual' };
+      return { proxy: picked, source: 'proxies.txt', country: 'PROXY_FILE', sessionId: 'manual', accountId: null };
     }
   } catch (_) {}
 
-  return { proxy: null, source: 'direct', country: 'DIRECT', sessionId: 'none' };
+  return { proxy: null, source: 'direct', country: 'DIRECT', sessionId: 'none', accountId: null };
 }
 
 /**
  * Load Bright Data Scraping Browser (Browser API) WebSocket configuration from pool
  */
-function getScrapingBrowserConfig(targetCountry = null, slotId = null) {
-  return bdPool.getScrapingBrowserConfig(targetCountry, slotId);
+function getScrapingBrowserConfig(targetCountry = null, slotId = null, excludeAccountIds = []) {
+  return bdPool.getScrapingBrowserConfig(targetCountry, slotId, excludeAccountIds);
 }
 
 /**
@@ -170,9 +170,10 @@ async function expandGplinks(shortlinkUrl, options = {}) {
   };
 
   const slotId = options.slotId || null;
+  const excludeAccountIds = options.excludeAccountIds || [];
   const engineMode = (options.mode || process.env.BROWSER_MODE || 'scraping_browser').toLowerCase();
   const targetCountry = options.country || null;
-  const sbrConfig = engineMode === 'scraping_browser' ? getScrapingBrowserConfig(targetCountry, slotId) : null;
+  const sbrConfig = engineMode === 'scraping_browser' ? getScrapingBrowserConfig(targetCountry, slotId, excludeAccountIds) : null;
   const isScrapingBrowser = engineMode === 'scraping_browser' && !!sbrConfig;
 
   let proxyResult;
@@ -187,24 +188,28 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     region: '',
     isp: isScrapingBrowser ? 'Bright Data Scraping Browser' : '',
     sessionId: '',
-    source: isScrapingBrowser ? sbrConfig.source : 'Direct'
+    source: isScrapingBrowser ? sbrConfig.source : 'Direct',
+    accountId: isScrapingBrowser ? sbrConfig.accountId : null,
+    accountName: isScrapingBrowser ? sbrConfig.accountName : null
   };
 
   if (isScrapingBrowser) {
     proxyDetails.country = sbrConfig.country;
     proxyDetails.countryCode = sbrConfig.country;
     proxyDetails.sessionId = sbrConfig.sessionId;
-    log(`[Engine] Using Bright Data Scraping Browser API (WebSocket CDP)`);
+    log(`[Engine] Using Bright Data Scraping Browser API (WebSocket CDP) [${sbrConfig.accountName}]`);
   } else {
     log(`[Engine] Using Local Chromium + Real-Browser + ISP Proxy`);
     proxyResult = options.proxy
-      ? { proxy: options.proxy, source: 'custom', country: 'CUSTOM', sessionId: 'custom' }
-      : getProxy(targetCountry, slotId);
+      ? { proxy: options.proxy, source: 'custom', country: 'CUSTOM', sessionId: 'custom', accountId: null }
+      : getProxy(targetCountry, slotId, excludeAccountIds);
     proxy = proxyResult.proxy;
     proxyDetails.country = proxyResult.country || 'ANY';
     proxyDetails.countryCode = proxyResult.country || 'ANY';
     proxyDetails.sessionId = proxyResult.sessionId || '';
     proxyDetails.source = proxyResult.source || 'Direct';
+    proxyDetails.accountId = proxyResult.accountId || null;
+    proxyDetails.accountName = proxyResult.accountName || null;
 
     // Background fetch external IP metadata from Bright Data superproxy
     ipInfoPromise = proxy ? fetchProxyIpInfo(proxy) : Promise.resolve(null);
@@ -214,6 +219,11 @@ async function expandGplinks(shortlinkUrl, options = {}) {
           proxyDetails.error = info.error;
           proxyDetails.isSuspended = info.isSuspended || false;
           proxyDetails.ip = info.isSuspended ? 'Account Suspended' : (info.statusCode === 407 ? 'Auth Failed' : 'Proxy Error');
+          if (info.isSuspended || info.statusCode === 407) {
+            if (proxyResult.accountId) {
+              bdPool.markAccountFailed(proxyResult.accountId, info.error);
+            }
+          }
         } else {
           if (info.ip) proxyDetails.ip = info.ip;
           if (info.country) proxyDetails.countryCode = info.country;
@@ -250,7 +260,22 @@ async function expandGplinks(shortlinkUrl, options = {}) {
         break;
       } catch (err) {
         log(`Scraping Browser connect attempt ${attempt} failed: ${err.message}`);
-        if (attempt === 2) throw err;
+        const isAuthOrSuspended = err.message && (
+          err.message.includes('407') ||
+          err.message.includes('authentication') ||
+          err.message.includes('suspended') ||
+          err.message.includes('Zone not found')
+        );
+        if (isAuthOrSuspended) {
+          bdPool.markAccountFailed(sbrConfig.accountId, err.message);
+          throw new Error(`[Account #${sbrConfig.accountId} Failed] ${err.message}`);
+        }
+        if (attempt === 2) {
+          if (err.message.includes('WebSocket') || err.message.includes('ECONNREFUSED')) {
+            bdPool.markAccountFailed(sbrConfig.accountId, err.message);
+          }
+          throw err;
+        }
         await new Promise(r => setTimeout(r, 2000));
       }
     }

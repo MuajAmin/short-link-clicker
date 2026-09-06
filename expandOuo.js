@@ -71,8 +71,8 @@ function isValidExternalUrl(url) {
 /**
  * Load Bright Data Scraping Browser WebSocket endpoint from pool
  */
-function getScrapingBrowserConfig(targetCountry = null, slotId = null) {
-  return bdPool.getScrapingBrowserConfig(targetCountry, slotId);
+function getScrapingBrowserConfig(targetCountry = null, slotId = null, excludeAccountIds = []) {
+  return bdPool.getScrapingBrowserConfig(targetCountry, slotId, excludeAccountIds);
 }
 
 /**
@@ -99,13 +99,14 @@ async function expandOuo(shortlinkUrl, options = {}) {
   }
 
   const slotId = options.slotId || null;
+  const excludeAccountIds = options.excludeAccountIds || [];
   const targetCountry = options.country || null;
-  const sbrConfig = getScrapingBrowserConfig(targetCountry, slotId);
+  const sbrConfig = getScrapingBrowserConfig(targetCountry, slotId, excludeAccountIds);
   if (!sbrConfig) {
     throw new Error('Bright Data Scraping Browser credentials are required for ouo.io');
   }
 
-  log(`🚀 Starting expansion for token: ${token} (${shortlinkUrl})`);
+  log(`🚀 Starting expansion for token: ${token} (${shortlinkUrl}) [${sbrConfig.accountName}]`);
   log(`🌍 Proxy Country: ${sbrConfig.country}, Session: ${sbrConfig.sessionId}`);
 
   const proxyDetails = {
@@ -115,6 +116,8 @@ async function expandOuo(shortlinkUrl, options = {}) {
     city: '',
     source: sbrConfig.source,
     sessionId: sbrConfig.sessionId,
+    accountId: sbrConfig.accountId,
+    accountName: sbrConfig.accountName,
     bandwidthKB: 0
   };
 
@@ -129,7 +132,21 @@ async function expandOuo(shortlinkUrl, options = {}) {
   try {
     const maskedWs = sbrConfig.wsEndpoint.replace(/:([^:@]+)@/, ':****@');
     log(`Connecting to Scraping Browser: ${maskedWs}`);
-    browser = await puppeteer.connect({ browserWSEndpoint: sbrConfig.wsEndpoint });
+    try {
+      browser = await puppeteer.connect({ browserWSEndpoint: sbrConfig.wsEndpoint });
+    } catch (connErr) {
+      const isAuthOrSuspended = connErr.message && (
+        connErr.message.includes('407') ||
+        connErr.message.includes('authentication') ||
+        connErr.message.includes('suspended') ||
+        connErr.message.includes('Zone not found')
+      );
+      if (isAuthOrSuspended) {
+        bdPool.markAccountFailed(sbrConfig.accountId, connErr.message);
+        throw new Error(`[Account #${sbrConfig.accountId} Failed] ${connErr.message}`);
+      }
+      throw connErr;
+    }
 
     page = await browser.newPage();
     await page.setViewport({ width: 1280, height: 800 });

@@ -7,3 +7,5 @@ earnings.log
 logs/
 *.sh
 proxies.txt
+secret.txt
+
