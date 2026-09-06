@@ -10,7 +10,9 @@
     "worker:debug": "DEBUG=1 node worker.js",
     "pm2:start": "bash start.sh",
     "pm2:stop": "pm2 stop autoclicker",
-    "pm2:logs": "pm2 logs autoclicker"
+    "pm2:logs": "pm2 logs autoclicker",
+    "engine:browser": "bash switch-engine.sh browser",
+    "engine:local": "bash switch-engine.sh local"
   },
   "dependencies": {
     "dotenv": "^17.4.2",

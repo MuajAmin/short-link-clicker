@@ -16,6 +16,39 @@ const { connect } = require('puppeteer-real-browser');
 
 const PROXIES_FILE = path.join(__dirname, 'proxies.txt');
 
+// 1x1 transparent GIF buffer for mocking ad tracking pixels (0 proxy bandwidth)
+const TRANSPARENT_1PX_GIF = Buffer.from(
+  'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7',
+  'base64'
+);
+
+// Lightweight JavaScript stub returned in place of heavy ad SDKs (Google Ads, Prebid, etc.)
+// Prevents anti-adblocker onerror triggers while consuming 0 bytes of external bandwidth.
+const SMART_AD_SCRIPT_STUB = [
+  'window.canRunAds = true;',
+  'window.isAdBlockActive = false;',
+  'window.adsbygoogle = window.adsbygoogle || [];',
+  'window.adsbygoogle.loaded = true;',
+  'if (!window.adsbygoogle.push) { window.adsbygoogle.push = function() { return 1; }; }',
+  'window.googletag = window.googletag || {',
+  '  cmd: [],',
+  '  pubads: function() {',
+  '    return {',
+  '      addEventListener: function() {},',
+  '      enableSingleRequest: function() {},',
+  '      setTargeting: function() {},',
+  '      collapseEmptyDivs: function() {}',
+  '    };',
+  '  },',
+  '  enableServices: function() {}',
+  '};',
+  'window.pbjs = window.pbjs || {',
+  '  que: [],',
+  '  requestBids: function(cb) { if (cb && cb.bidsBackHandler) cb.bidsBackHandler(); }',
+  '};'
+].join('\n');
+
+
 /**
  * Locate Chrome / Chromium executable (prefer non-snap Google Chrome)
  */
@@ -46,11 +79,20 @@ function fetchProxyIpInfo(proxy) {
       port: proxy.port,
       path: 'http://lumtest.com/myip.json',
       headers: Object.assign({ 'Host': 'lumtest.com' }, auth ? { 'Proxy-Authorization': auth } : {}),
-      timeout: 3500
+      timeout: 4000
     }, (res) => {
       let data = '';
       res.on('data', (chunk) => { data += chunk; });
       res.on('end', () => {
+        if (res.statusCode >= 400) {
+          const errMsg = res.headers['x-brd-err-msg'] || res.headers['x-brd-error'] || data.trim() || `HTTP ${res.statusCode}`;
+          resolve({
+            error: errMsg,
+            statusCode: res.statusCode,
+            isSuspended: String(errMsg).toLowerCase().includes('suspended') || res.statusCode === 407
+          });
+          return;
+        }
         try {
           resolve(JSON.parse(data));
         } catch (_) {
@@ -58,8 +100,8 @@ function fetchProxyIpInfo(proxy) {
         }
       });
     });
-    req.on('error', () => resolve(null));
-    req.on('timeout', () => { req.destroy(); resolve(null); });
+    req.on('error', (err) => resolve({ error: err.message }));
+    req.on('timeout', () => { req.destroy(); resolve({ error: 'Proxy IP check timed out' }); });
     req.end();
   });
 }
@@ -143,6 +185,50 @@ function getProxy() {
   return { proxy: null, source: 'direct', country: 'DIRECT', sessionId: 'none' };
 }
 
+
+/**
+ * Load Bright Data Scraping Browser (Browser API) WebSocket configuration
+ */
+function getScrapingBrowserConfig() {
+  const host = process.env.BRD_BROWSER_HOST || 'brd.superproxy.io';
+  const port = process.env.BRD_BROWSER_PORT || 9222;
+  const user = process.env.BRD_BROWSER_USERNAME;
+  const pass = process.env.BRD_BROWSER_PASSWORD;
+
+  if (!user || !pass) return null;
+
+  const sessionId = `s${Date.now()}${Math.random().toString(36).slice(2, 8)}`;
+  const countriesRaw = process.env.BRD_BROWSER_COUNTRIES || process.env.BRIGHT_DATA_COUNTRIES || '';
+  const countries = countriesRaw.split(',').map(c => c.trim().toLowerCase()).filter(Boolean);
+  let countryTag = '';
+  let pickedCountry = '';
+
+  if (countries.length > 0) {
+    pickedCountry = countries[Math.floor(Math.random() * countries.length)];
+    countryTag = `-country-${pickedCountry}`;
+    console.log(`[BrowserAPI] 🌍 Selected country: ${pickedCountry.toUpperCase()} (from ${countries.join(', ')})`);
+  }
+
+  let username = user;
+  if (countryTag && !username.includes('-country-')) {
+    username += countryTag;
+  }
+  if (!username.includes('-session-')) {
+    username += `-session-${sessionId}`;
+  }
+
+  const encodedUser = encodeURIComponent(username);
+  const encodedPass = encodeURIComponent(pass);
+  const wsEndpoint = `wss://${encodedUser}:${encodedPass}@${host}:${port}`;
+
+  return {
+    wsEndpoint,
+    country: pickedCountry ? pickedCountry.toUpperCase() : 'ANY',
+    sessionId,
+    source: `Bright Data Scraping Browser (${pickedCountry ? pickedCountry.toUpperCase() : 'Global'})`
+  };
+}
+
 /**
  * Expands a GPLinks URL to its final destination URL
  * @param {string} shortlinkUrl
@@ -159,105 +245,165 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     if (debug) console.log('[GPLinks]', ...args);
   };
 
-  const chromePath = getChromePath();
-  const proxyResult = options.proxy
-    ? { proxy: options.proxy, source: 'custom', country: 'CUSTOM', sessionId: 'custom' }
-    : getProxy();
-  const proxy = proxyResult.proxy;
+  const engineMode = (options.mode || process.env.BROWSER_MODE || 'scraping_browser').toLowerCase();
+  const sbrConfig = engineMode === 'scraping_browser' ? getScrapingBrowserConfig() : null;
+  const isScrapingBrowser = engineMode === 'scraping_browser' && !!sbrConfig;
 
-  // Background fetch external IP metadata from Bright Data superproxy
-  const ipInfoPromise = proxy ? fetchProxyIpInfo(proxy) : Promise.resolve(null);
+  let proxyResult;
+  let proxy;
+  let ipInfoPromise = Promise.resolve(null);
 
   const proxyDetails = {
-    country: proxyResult.country || 'ANY',
-    countryCode: proxyResult.country || 'ANY',
+    country: 'ANY',
+    countryCode: 'ANY',
     ip: 'Pending...',
     city: '',
     region: '',
-    isp: '',
-    sessionId: proxyResult.sessionId || '',
-    source: proxyResult.source || 'Direct'
+    isp: isScrapingBrowser ? 'Bright Data Scraping Browser' : '',
+    sessionId: '',
+    source: isScrapingBrowser ? sbrConfig.source : 'Direct'
   };
+
+  if (isScrapingBrowser) {
+    proxyDetails.country = sbrConfig.country;
+    proxyDetails.countryCode = sbrConfig.country;
+    proxyDetails.sessionId = sbrConfig.sessionId;
+    log(`[Engine] Using Bright Data Scraping Browser API (WebSocket CDP)`);
+  } else {
+    log(`[Engine] Using Local Chromium + Real-Browser + ISP Proxy`);
+    proxyResult = options.proxy
+      ? { proxy: options.proxy, source: 'custom', country: 'CUSTOM', sessionId: 'custom' }
+      : getProxy();
+    proxy = proxyResult.proxy;
+    proxyDetails.country = proxyResult.country || 'ANY';
+    proxyDetails.countryCode = proxyResult.country || 'ANY';
+    proxyDetails.sessionId = proxyResult.sessionId || '';
+    proxyDetails.source = proxyResult.source || 'Direct';
+
+    // Background fetch external IP metadata from Bright Data superproxy
+    ipInfoPromise = proxy ? fetchProxyIpInfo(proxy) : Promise.resolve(null);
+    ipInfoPromise.then((info) => {
+      if (info) {
+        if (info.error) {
+          proxyDetails.error = info.error;
+          proxyDetails.isSuspended = info.isSuspended || false;
+          proxyDetails.ip = info.isSuspended ? 'Account Suspended' : (info.statusCode === 407 ? 'Auth Failed' : 'Proxy Error');
+        } else {
+          if (info.ip) proxyDetails.ip = info.ip;
+          if (info.country) proxyDetails.countryCode = info.country;
+          if (info.geo && info.geo.city) proxyDetails.city = info.geo.city;
+          if (info.geo && info.geo.region_name) proxyDetails.region = info.geo.region_name;
+          if (info.asn && info.asn.org_name) proxyDetails.isp = info.asn.org_name;
+        }
+      }
+    }).catch(() => {});
+  }
 
   if (options.context) {
     options.context.proxyDetails = proxyDetails;
   }
 
-  // Update proxyDetails asynchronously as soon as IP lookup resolves
-  ipInfoPromise.then((info) => {
-    if (info) {
-      if (info.ip) proxyDetails.ip = info.ip;
-      if (info.country) proxyDetails.countryCode = info.country;
-      if (info.geo && info.geo.city) proxyDetails.city = info.geo.city;
-      if (info.geo && info.geo.region_name) proxyDetails.region = info.geo.region_name;
-      if (info.asn && info.asn.org_name) proxyDetails.isp = info.asn.org_name;
+  let browser;
+  let page;
+  let cdpClient = null;
+
+  if (isScrapingBrowser) {
+    const puppeteer = require('rebrowser-puppeteer-core');
+    const maskedWs = sbrConfig.wsEndpoint.replace(/:([^:@]+)@/, ':****@');
+    log(`Connecting to Scraping Browser: ${maskedWs}`);
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        browser = await puppeteer.connect({
+          browserWSEndpoint: sbrConfig.wsEndpoint
+        });
+        page = await browser.newPage();
+        await page.setViewport({ width: 1280, height: 800 });
+        proxyDetails.ip = 'Scraping Browser Cloud';
+        proxyDetails.isp = 'Bright Data Scraping Browser';
+        break;
+      } catch (err) {
+        log(`Scraping Browser connect attempt ${attempt} failed: ${err.message}`);
+        if (attempt === 2) throw err;
+        await new Promise(r => setTimeout(r, 2000));
+      }
     }
-  }).catch(() => {});
-
-  log(`Starting expansion for: ${shortlinkUrl}`);
-  log(`Chrome binary: ${chromePath || 'default'}`);
-
-  const chromeArgs = [
-    '--disable-gpu', '--disable-software-rasterizer',
-    // ── Safe bandwidth savings (undetectable by GPLinks) ──
-    '--disable-remote-fonts',           // Don't download web fonts (~200-500KB/page)
-    '--autoplay-policy=document-user-activation-required', // Block video autoplay
-    '--disable-background-networking',  // No background update checks
-    '--disable-component-update',       // No component downloads
-    '--disable-default-apps',           // No default app loading
-    '--disable-sync',                   // No account sync traffic
-    // ── Additional bandwidth optimizations ──
-    '--window-size=800,600',            // Smaller viewport = smaller responsive images
-    '--disable-features=Prerender2,SpeculationRulesPrefetchProxy', // No speculative loading
-    '--disable-extensions',             // No extension resource loading
-    '--disable-client-side-phishing-detection', // No safe-browsing downloads
-    '--disk-cache-size=52428800'        // 50MB disk cache for reuse across phases
-  ];
-  if (process.getuid && process.getuid() === 0) {
-    // Chromium refuses to launch as root without --no-sandbox
-    chromeArgs.push('--no-sandbox', '--disable-setuid-sandbox');
-  }
-
-  const connectOptions = {
-    headless: false,
-    turnstile: true,
-    disableXvfb: false,
-    args: chromeArgs,
-    customConfig: chromePath ? { chromePath } : {}
-  };
-
-  if (proxy) {
-    connectOptions.proxy = proxy;
-    log(`Proxy: ${proxy.host}:${proxy.port}`);
   } else {
-    log('Using direct connection (no proxy)');
-  }
+    const chromePath = getChromePath();
+    log(`Starting expansion for: ${shortlinkUrl}`);
+    log(`Chrome binary: ${chromePath || 'default'}`);
 
-  let conn;
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    try {
-      conn = await connect(connectOptions);
-      break;
-    } catch (err) {
-      log(`Browser connect attempt ${attempt} failed: ${err.message}`);
-      if (attempt === 2) throw err;
-      await new Promise(r => setTimeout(r, 2000));
+    const chromeArgs = [
+      '--disable-gpu', '--disable-software-rasterizer',
+      // ── Safe bandwidth savings (undetectable by GPLinks) ──
+      '--disable-remote-fonts',           // Don't download web fonts (~200-500KB/page)
+      '--autoplay-policy=document-user-activation-required', // Block video autoplay
+      '--disable-background-networking',  // No background update checks
+      '--disable-component-update',       // No component downloads
+      '--disable-default-apps',           // No default app loading
+      '--disable-sync',                   // No account sync traffic
+      '--mute-audio',                     // No audio decoding/buffering
+      '--disable-domain-reliability',     // No telemetry
+      // ── Additional bandwidth optimizations ──
+      '--window-size=800,600',            // Smaller viewport = smaller responsive images
+      '--disable-features=Prerender2,SpeculationRulesPrefetchProxy,MediaRouter,OptimizationHints', // No speculative loading
+      '--disable-extensions',             // No extension resource loading
+      '--disable-client-side-phishing-detection', // No safe-browsing downloads
+      '--disk-cache-size=104857600',      // 100MB disk cache for reuse across phases
+      '--media-cache-size=0'              // Don't waste cache on media
+    ];
+    if (process.getuid && process.getuid() === 0) {
+      // Chromium refuses to launch as root without --no-sandbox
+      chromeArgs.push('--no-sandbox', '--disable-setuid-sandbox');
     }
+
+    const connectOptions = {
+      headless: false,
+      turnstile: true,
+      disableXvfb: false,
+      args: chromeArgs,
+      customConfig: chromePath ? { chromePath } : {}
+    };
+
+    if (proxy) {
+      connectOptions.proxy = proxy;
+      log(`Proxy: ${proxy.host}:${proxy.port}`);
+    } else {
+      log('Using direct connection (no proxy)');
+    }
+
+    let conn;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        conn = await connect(connectOptions);
+        break;
+      } catch (err) {
+        log(`Browser connect attempt ${attempt} failed: ${err.message}`);
+        if (attempt === 2) throw err;
+        await new Promise(r => setTimeout(r, 2000));
+      }
+    }
+
+    browser = conn.browser;
+    page = conn.page;
   }
 
-  const { browser, page } = conn;
+  let bytesTransferred = 0;
+  let blockedRequestsCount = 0;
+  let mockedRequestsCount = 0;
+  let allowedRequestsCount = 0;
 
   try {
-    // ── ANTI AD-BLOCKER DETECTION + BANDWIDTH OPTIMIZATION ─────────
-    // Strategy: Let ad SCRIPTS load (so callbacks fire = no detection)
-    // but block heavy ad MEDIA (images/video from ad CDNs = save bandwidth)
-    // and fake DOM checks (offsetHeight etc.) for ad elements.
-    // ───────────────────────────────────────────────────────────────
+    if (!isScrapingBrowser) {
+      // ── ANTI AD-BLOCKER DETECTION + BANDWIDTH OPTIMIZATION (Local Browser) ──
+      // Strategy: Smart Mocking for ad scripts/XHR/pixels (0 proxy bandwidth + 0 detection)
+      // and block heavy media/images locally (huge megabyte savings)
+      // while faking DOM checks (offsetHeight etc.) for ad elements.
+      // ───────────────────────────────────────────────────────────────
 
-    // Layer 1: Inject anti-detection BEFORE any page script runs.
-    // This fakes ad-related DOM checks so GPLinks thinks ads loaded.
-    await page.evaluateOnNewDocument(() => {
-      // 1a. Fake window.adsbygoogle so push() callbacks don't error
+      // Layer 1: Inject anti-detection BEFORE any page script runs.
+      // This fakes ad-related DOM checks so GPLinks thinks ads loaded.
+      await page.evaluateOnNewDocument(() => {
+        // 1a. Fake window.adsbygoogle so push() callbacks don't error
       Object.defineProperty(window, 'adsbygoogle', {
         value: { loaded: true, push() { return this; }, length: 1 },
         writable: true,
@@ -337,85 +483,208 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       };
     });
 
-    // Layer 2: Selective request interception — maximum bandwidth savings.
-    // Block ALL images, ad media, ad CSS. Let essential scripts through
-    // so ad detection callbacks fire normally (= undetectable).
+    // Layer 2: Extreme bandwidth-saver request interception.
+    // Blocks 100% of ad networks, third-party iframes, video ads, trackers, fonts, and heavy media.
+    // Allows ONLY essential HTML documents, GPLinks assets, Turnstile verification, and WordPress flow scripts.
     await page.setRequestInterception(true);
     await page.setCacheEnabled(true); // Cache resources across Phase 1→2→3 navigations
 
-    const AD_CDNS = [
+    const BLOCKED_DOMAINS = [
+      // Google Ads / DoubleClick / AdSense / Analytics
       'doubleclick.net', 'googlesyndication.com', 'googleadservices.com',
-      'adnxs.com', 'criteo.', 'taboola.com', 'outbrain.com', 'mgid.com',
-      'amazon-adsystem.com', 'moatads.com', 'adsrvr.org',
-      // Extended list
-      'pubmatic.com', 'openx.net', 'rubiconproject.com', 'casalemedia.com',
-      'indexexchange.com', 'bidswitch.net', 'sharethrough.com',
-      'media.net', 'revcontent.com', 'yieldmo.com', 'triplelift.com',
-      'spotxchange.com', 'smaato.net', 'inmobi.com', 'unity3d.com',
-      'facebook.net', 'fbcdn.net', 'connect.facebook',
-      'google-analytics.com', 'googletagmanager.com',
-      'hotjar.com', 'clarity.ms', 'mixpanel.com', 'segment.io',
-      'newrelic.com', 'nr-data.net', 'sentry.io'
+      'google-analytics.com', 'analytics.google.com', 'googletagmanager.com',
+      'googletagservices.com', 'pagead2.googlesyndication.com', '2mdn.net',
+      'adservice.google.com', 'partner.googleadservices.com', 'googleadsserving.cn',
+      // Native Ad Networks & Recommendation Widgets
+      'taboola.com', 'outbrain.com', 'mgid.com', 'revcontent.com',
+      'criteo.com', 'criteo.net', 'criteo.org',
+      // Programmatic Header Bidding, Ad Exchanges & SSPs
+      'adnxs.com', 'appnexus.com', 'amazon-adsystem.com', 'aaxads.com',
+      'rubiconproject.com', 'openx.net', 'pubmatic.com', 'casalemedia.com',
+      'indexexchange.com', 'bidswitch.net', 'sharethrough.com', 'triplelift.com',
+      'spotxchange.com', 'spotx.tv', 'smaato.net', 'media.net', 'inmobi.com',
+      'yieldmo.com', 'adtechus.com', 'smartadserver.com', 'sovrn.com',
+      // Social Trackers & Ad Pixels
+      'facebook.net', 'connect.facebook.net', 'fbcdn.net',
+      'analytics.tiktok.com', 'ads.twitter.com', 'ads.linkedin.com',
+      // Analytics & Session Recorders (huge data hogs!)
+      'clarity.ms', 'hotjar.com', 'newrelic.com', 'nr-data.net', 'sentry.io',
+      'mixpanel.com', 'segment.io', 'segment.com', 'chartbeat.com',
+      'scorecardresearch.com', 'quantserve.com', 'statcounter.com',
+      'yandex.ru', 'mc.yandex.ru',
+      // Video Ad Streaming & Teasers (massive MB drains!)
+      'connatix.com', 'anyclip.com', 'primis.tech', 'vidazoo.com', 'playwire.com',
+      'ex.co', 'jwplayer.com', 'dailymotion.com', 'vimeo.com', 'youtube.com', 'ytimg.com',
+      // Popups, Popunders & Push Ad Networks
+      'popads.net', 'propellerads.com', 'adcash.com', 'monetag.com', 'hilltopads.com',
+      'clickadu.com', 'exoclick.com', 'trafficjunky.com', 'adsterra.com', 'richpush.co',
+      // Ad Verification & Telemetry Bloat
+      'moatads.com', 'adsrvr.org', 'doubleverify.com', 'integralads.com', 'iasds01.com',
+      // Bloat widgets & fonts
+      'disqus.com', 'addthis.com', 'sharethis.com', 'fonts.googleapis.com', 'fonts.gstatic.com'
     ];
+
+    const BLOCKED_URL_PATTERNS = [
+      /\/ads?\//i,
+      /\/pagead\//i,
+      /\/adservice\//i,
+      /\/gpt\//i,
+      /prebid/i,
+      /analytics/i,
+      /tracking/i,
+      /telemetry/i,
+      /pixel/i,
+      /beacon/i,
+      /sponsor/i
+    ];
+
+    let bytesTransferred = 0;
+    let blockedRequestsCount = 0;
+    let allowedRequestsCount = 0;
+
+    page.on('response', (res) => {
+      try {
+        const headers = res.headers();
+        const len = parseInt(headers['content-length'] || '0', 10);
+        if (len > 0) {
+          bytesTransferred += len;
+        } else {
+          bytesTransferred += 350; // minimal estimation for chunked responses
+        }
+      } catch (_) {}
+    });
 
     page.on('request', (req) => {
       const type = req.resourceType();
       const url = req.url().toLowerCase();
 
-      // NEVER block: Cloudflare Turnstile, GPLinks core pages
-      if (url.includes('challenges.cloudflare.com') || url.includes('turnstile')) {
+      // 1. NEVER block: Cloudflare Turnstile & verification challenges
+      if (url.includes('challenges.cloudflare.com') || url.includes('cloudflare.com/cdn-cgi/challenge-platform')) {
+        allowedRequestsCount++;
         req.continue();
         return;
       }
 
-      // ALWAYS allow: documents, scripts, XHR, fetch, websockets
-      // (ad scripts MUST load so their callbacks fire → no detection)
-      if (['document', 'script', 'xhr', 'fetch', 'websocket'].includes(type)) {
-        req.continue();
-        return;
-      }
-
-      // Allow CSS only from GPLinks and publisher sites (block ad CSS)
-      if (type === 'stylesheet') {
-        if (AD_CDNS.some(cdn => url.includes(cdn))) {
+      // 2. NEVER block: GPLinks core pages & essential scripts
+      if (url.includes('gplinks.co') || url.includes('gplinks.com')) {
+        if (type === 'media' || type === 'font') {
+          blockedRequestsCount++;
           req.abort('blockedbyclient');
           return;
         }
+        allowedRequestsCount++;
         req.continue();
         return;
       }
 
-      // Block images from ad CDNs only (save bandwidth).
-      // Allow GPLinks + Cloudflare images (needed for timer & Turnstile).
+      // 3. Block ALL video/audio media and web fonts everywhere (huge data savings!)
+      if (type === 'media' || type === 'font') {
+        blockedRequestsCount++;
+        req.abort('blockedbyclient');
+        return;
+      }
+
+      // 4. Check if URL matches ad/tracker domains or patterns
+      const isAdDomain = BLOCKED_DOMAINS.some(domain => url.includes(domain));
+      const isAdPattern = BLOCKED_URL_PATTERNS.some(p => p.test(url));
+
+      // 5. Always permit WordPress shortlink flow plugin scripts and endpoints
+      if (url.includes('gpf') || url.includes('gplinks') || url.includes('jquery')) {
+        allowedRequestsCount++;
+        req.continue();
+        return;
+      }
+
+      // 6. SMART MOCKING: For ad/tracker scripts, respond with HTTP 200 dummy script
+      // This prevents anti-adblocker onerror triggers while consuming 0 bytes of proxy bandwidth!
+      if (type === 'script') {
+        if (isAdDomain || isAdPattern) {
+          mockedRequestsCount++;
+          req.respond({
+            status: 200,
+            contentType: 'application/javascript',
+            body: SMART_AD_SCRIPT_STUB
+          });
+          return;
+        }
+      }
+
+      // 7. SMART MOCKING: For ad/tracker XHR or fetch, return 200 OK JSON
+      if (type === 'xhr' || type === 'fetch') {
+        if (isAdDomain || isAdPattern) {
+          mockedRequestsCount++;
+          req.respond({
+            status: 200,
+            contentType: 'application/json',
+            body: '{"status":"ok","success":true,"ads":[]}'
+          });
+          return;
+        }
+      }
+
+      // 8. SMART MOCKING: For ad tracking images/pixels, return 1x1 transparent GIF
       if (type === 'image') {
-        if (url.includes('cloudflare') || url.includes('turnstile') ||
-            url.includes('challenges') || url.includes('gplinks.co') ||
-            url.includes('gplinks.com')) {
+        if (url.includes('cloudflare') || url.includes('turnstile')) {
+          allowedRequestsCount++;
           req.continue();
           return;
         }
-        if (AD_CDNS.some(cdn => url.includes(cdn))) {
-          req.abort('blockedbyclient');
+        if (isAdDomain || isAdPattern || url.includes('pixel') || url.includes('beacon')) {
+          mockedRequestsCount++;
+          req.respond({
+            status: 200,
+            contentType: 'image/gif',
+            body: TRANSPARENT_1PX_GIF
+          });
           return;
         }
-        // Block publisher site images too (article images, not needed)
+        // Block heavy article images directly (safe from anti-adblockers)
+        blockedRequestsCount++;
         req.abort('blockedbyclient');
         return;
       }
 
-      // Block ALL fonts and media (video/audio)
-      if (type === 'font' || type === 'media') {
-        req.abort('blockedbyclient');
-        return;
+      // 9. Block third-party ad iframes (sub_frame) with an empty document
+      if (type === 'sub_frame') {
+        if (!url.includes('challenges.cloudflare.com') && !url.includes('gplinks.co') && !url.includes('gplinks.com')) {
+          mockedRequestsCount++;
+          req.respond({
+            status: 200,
+            contentType: 'text/html',
+            body: '<!DOCTYPE html><html><head></head><body></body></html>'
+          });
+          return;
+        }
       }
 
-      // Block anything else from ad CDNs
-      if (AD_CDNS.some(cdn => url.includes(cdn))) {
-        req.abort('blockedbyclient');
-        return;
+      // 10. Stylesheets: mock ad stylesheets with empty CSS
+      if (type === 'stylesheet') {
+        if (isAdDomain || url.includes('fonts.googleapis.com')) {
+          mockedRequestsCount++;
+          req.respond({
+            status: 200,
+            contentType: 'text/css',
+            body: ''
+          });
+          return;
+        }
       }
 
-      req.continue();
+        allowedRequestsCount++;
+        req.continue();
+      });
+    }
+
+    // Track navigation frames for early destination URL capture
+    let capturedDestinationUrl = null;
+    page.on('framenavigated', (frame) => {
+      if (frame === page.mainFrame()) {
+        const u = frame.url();
+        if (u && !u.includes('about:blank') && !u.includes('gplinks.co') && !u.includes('gplinks.com') && !u.includes('aquaguardservices.co.in') && !u.startsWith('chrome-error://')) {
+          capturedDestinationUrl = u;
+          log('Captured destination URL via frame navigation:', u);
+        }
+      }
     });
 
     // Intercept rogue ad popups and close them gracefully
@@ -438,8 +707,33 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       ? `${shortlinkUrl}&skip_sub=1`
       : `${shortlinkUrl}?skip_sub=1`;
 
+    // Fast-fail if proxy is suspended or authentication has failed
+    if (proxy) {
+      const earlyCheck = await Promise.race([
+        ipInfoPromise,
+        new Promise(r => setTimeout(() => r(null), 800))
+      ]);
+      if (earlyCheck && earlyCheck.error && (earlyCheck.isSuspended || earlyCheck.statusCode === 407)) {
+        throw new Error(`Proxy authentication failed: ${earlyCheck.error}`);
+      }
+    }
+
     log(`Phase 1: Navigating to gate bypass URL: ${gateBypassUrl}`);
-    await page.goto(gateBypassUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    try {
+      await page.goto(gateBypassUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    } catch (navErr) {
+      log('Phase 1 goto notice:', navErr.message);
+      const latestIpInfo = await ipInfoPromise.catch(() => null);
+      if (latestIpInfo && latestIpInfo.error) {
+        throw new Error(`Proxy error: ${latestIpInfo.error}`);
+      }
+      const cur = page.url();
+      if (!cur.includes('about:blank') && !cur.startsWith('chrome-error://') && cur !== gateBypassUrl) {
+        log('Page already in redirect chain despite goto event error:', cur);
+      } else {
+        throw navErr;
+      }
+    }
 
     // Wait for the full redirect chain (GPLinks -> Publisher -> Article) to settle naturally
     const navStart = Date.now();
@@ -447,6 +741,19 @@ async function expandGplinks(shortlinkUrl, options = {}) {
 
     while (Date.now() - navStart < 30000) {
       const u = page.url();
+      if (u.startsWith('chrome-error://') || u.startsWith('chrome://')) {
+        const latestIpInfo = await ipInfoPromise.catch(() => null);
+        if (latestIpInfo && latestIpInfo.error) {
+          throw new Error(`Proxy error: ${latestIpInfo.error}`);
+        }
+        const chromeErr = await page.evaluate(() => {
+          const errCodeEl = document.querySelector('.error-code');
+          const mainMsgEl = document.querySelector('#main-message');
+          return errCodeEl?.innerText?.trim() || mainMsgEl?.innerText?.trim() || '';
+        }).catch(() => '');
+        throw new Error(`Browser failed to connect: ${chromeErr || u}`);
+      }
+
       if (!u.includes('gplinks.co') && !u.includes('gplinks.com') && !u.includes('about:blank')) {
         try {
           publisherOrigin = new URL(u).origin;
@@ -467,6 +774,15 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       await new Promise(r => setTimeout(r, 1000));
     }
 
+    const postPhase1Url = page.url();
+    if (postPhase1Url.startsWith('chrome-error://') || postPhase1Url.startsWith('chrome://')) {
+      const latestIpInfo = await ipInfoPromise.catch(() => null);
+      if (latestIpInfo && latestIpInfo.error) {
+        throw new Error(`Proxy error: ${latestIpInfo.error}`);
+      }
+      throw new Error(`Browser landed on error page: ${postPhase1Url}`);
+    }
+
     log('Landed on URL after Phase 1:', page.url());
 
     // ----------------------------------------------------
@@ -484,7 +800,8 @@ async function expandGplinks(shortlinkUrl, options = {}) {
 
     // Wait for the steps to complete and navigate to GPLinks Phase 3
     const phase2Start = Date.now();
-    const phase2MaxWaitMs = 120000; // 2 minutes max for 3 steps (15s each)
+    const phase2MaxWaitMs = 105000; // 105s max for 3 steps (15-20s each plus transitions)
+    let lastContinueClickTime = 0;
 
     while (Date.now() - phase2Start < phase2MaxWaitMs) {
       const u = page.url();
@@ -526,19 +843,33 @@ async function expandGplinks(shortlinkUrl, options = {}) {
           log(`[${state.stepText || 'Flow'}] Countdown finished! Clicking VERIFY button...`);
           await page.evaluate(() => {
             const btn = document.querySelector('.gpf-btn--verify');
-            if (btn) btn.click();
+            if (btn) {
+              btn.scrollIntoView({ behavior: 'instant', block: 'center' });
+              btn.click();
+              btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+            }
           }).catch(() => {});
           await new Promise(r => setTimeout(r, 1000));
           continue;
         }
 
         if (state.isContVisible) {
-          log(`[${state.stepText || 'Flow'}] Verification complete! Clicking CONTINUE button...`);
-          await page.evaluate(() => {
-            const btn = document.querySelector('.gpf-btn--continue');
-            if (btn) btn.click();
-          }).catch(() => {});
-          await new Promise(r => setTimeout(r, 3000));
+          const now = Date.now();
+          if (now - lastContinueClickTime > 2000) {
+            lastContinueClickTime = now;
+            log(`[${state.stepText || 'Flow'}] Verification complete! Clicking CONTINUE button...`);
+            await page.evaluate(() => {
+              const btn = document.querySelector('.gpf-btn--continue');
+              if (btn) {
+                btn.scrollIntoView({ behavior: 'instant', block: 'center' });
+                btn.click();
+                btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                const a = btn.closest('a') || document.querySelector('.gpf-continue-wrap a');
+                if (a) a.click();
+              }
+            }).catch(() => {});
+          }
+          await new Promise(r => setTimeout(r, 2000));
           continue;
         }
       }
@@ -586,6 +917,30 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     // ----------------------------------------------------
     log('Phase 3: Resolving Turnstile & Destination link on:', page.url());
 
+    // In Scraping Browser mode, attach a fresh CDP session to Phase 3 page and trigger Captcha.solve
+    let phase3Cdp = null;
+    let captchaSolveFailed = false;
+    let captchaSolveError = '';
+    if (isScrapingBrowser) {
+      try {
+        phase3Cdp = await page.target().createCDPSession();
+        log('Created fresh Phase 3 CDP session for Captcha.solve');
+        phase3Cdp.send('Captcha.solve', { detectTimeout: 25000 }).then((res) => {
+          log('Phase 3 Captcha.solve response:', JSON.stringify(res));
+          if (res && res.status === 'solve_failed') {
+            captchaSolveFailed = true;
+            captchaSolveError = res.error || 'solve_failed';
+          }
+        }).catch((err) => {
+          log('Phase 3 Captcha.solve error:', err.message);
+          captchaSolveFailed = true;
+          captchaSolveError = err.message;
+        });
+      } catch (err) {
+        log('Could not create Phase 3 CDP session:', err.message);
+      }
+    }
+
     // Scroll turnstile element into view so real-browser solver detects it
     await page.evaluate(() => {
       const el = document.querySelector('.cf-turnstile, [data-sitekey], iframe[src*="cloudflare"], #captchaLinksGo');
@@ -593,11 +948,11 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     }).catch(() => {});
 
     let destinationUrl = null;
-    const phase3MaxWaitMs = 60000;
+    const phase3MaxWaitMs = isScrapingBrowser ? 55000 : 60000;
     const phase3Start = Date.now();
 
     const isFinalUrl = (u) => {
-      if (!u || u.includes('about:blank')) return false;
+      if (!u || u.includes('about:blank') || u.startsWith('chrome-error://')) return false;
       if (u.includes('gplinks.co') || u.includes('gplinks.com')) return false;
       if (publisherOrigin && u.startsWith(publisherOrigin)) return false;
       if (u.includes('aquaguardservices.co.in')) return false;
@@ -605,10 +960,27 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     };
 
     while (Date.now() - phase3Start < phase3MaxWaitMs) {
+      if (capturedDestinationUrl) {
+        destinationUrl = capturedDestinationUrl;
+        break;
+      }
       const cur = page.url();
       if (isFinalUrl(cur)) {
         destinationUrl = cur;
         break;
+      }
+
+      // Check if Chrome error page contains destination URL (e.g. Telegram t.me tunnel error)
+      if (cur.startsWith('chrome-error://')) {
+        const extracted = await page.evaluate(() => {
+          const body = document.body ? document.body.innerText : '';
+          const match = body.match(/https?:\/\/[^\s]+/);
+          return match ? match[0] : null;
+        }).catch(() => null);
+        if (extracted) {
+          destinationUrl = extracted;
+          break;
+        }
       }
 
       const info = await page.evaluate(() => {
@@ -640,6 +1012,32 @@ async function expandGplinks(shortlinkUrl, options = {}) {
         if (isFinalUrl(info.url)) {
           destinationUrl = info.url;
           break;
+        }
+
+        // If Turnstile is still pending after 10s, retry Captcha.solve and attempt iframe box click
+        const elapsedP3 = Date.now() - phase3Start;
+        if (elapsedP3 > 10000 && info.tokenLen === 0) {
+          if (phase3Cdp && elapsedP3 % 12000 < 1500) {
+            phase3Cdp.send('Captcha.solve', { detectTimeout: 15000 }).catch(() => {});
+          }
+          try {
+            const frames = page.frames();
+            for (const f of frames) {
+              if (f.url().includes('cloudflare') || f.url().includes('turnstile') || f.url().includes('challenge')) {
+                const box = await f.$('input[type="checkbox"], .ctp-checkbox-label, #challenge-stage, .mark, .cb-lb');
+                if (box) {
+                  await box.click().catch(() => {});
+                  log('Attempted click on Turnstile challenge box in iframe');
+                  break;
+                }
+              }
+            }
+          } catch (_) {}
+        }
+
+        // Fast-fail if Bright Data cloud captcha solver reported solve_failed and token is still empty after 25s
+        if (isScrapingBrowser && captchaSolveFailed && elapsedP3 > 25000 && info.tokenLen === 0) {
+          throw new Error(`Turnstile solver failed on this IP session (${captchaSolveError || 'resolve_fail'}) — rotating session`);
         }
 
         // When Turnstile is solved (tokenLen > 50) and button is enabled (btnDisabled === false)
@@ -679,13 +1077,22 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     log(`SUCCESS! Final destination URL resolved: ${destinationUrl}`);
 
     // Ensure IP metadata lookup is completed before returning
-    const finalIpInfo = await ipInfoPromise.catch(() => null);
-    if (finalIpInfo) {
-      if (finalIpInfo.ip) proxyDetails.ip = finalIpInfo.ip;
-      if (finalIpInfo.country) proxyDetails.countryCode = finalIpInfo.country;
-      if (finalIpInfo.geo && finalIpInfo.geo.city) proxyDetails.city = finalIpInfo.geo.city;
-      if (finalIpInfo.geo && finalIpInfo.geo.region_name) proxyDetails.region = finalIpInfo.geo.region_name;
-      if (finalIpInfo.asn && finalIpInfo.asn.org_name) proxyDetails.isp = finalIpInfo.asn.org_name;
+    if (isScrapingBrowser) {
+      if (!proxyDetails.ip || proxyDetails.ip === 'Pending...') {
+        proxyDetails.ip = 'Scraping Browser Cloud';
+      }
+      if (!proxyDetails.isp) {
+        proxyDetails.isp = 'Bright Data Scraping Browser';
+      }
+    } else if (ipInfoPromise) {
+      const finalIpInfo = await ipInfoPromise.catch(() => null);
+      if (finalIpInfo) {
+        if (finalIpInfo.ip) proxyDetails.ip = finalIpInfo.ip;
+        if (finalIpInfo.country) proxyDetails.countryCode = finalIpInfo.country;
+        if (finalIpInfo.geo && finalIpInfo.geo.city) proxyDetails.city = finalIpInfo.geo.city;
+        if (finalIpInfo.geo && finalIpInfo.geo.region_name) proxyDetails.region = finalIpInfo.geo.region_name;
+        if (finalIpInfo.asn && finalIpInfo.asn.org_name) proxyDetails.isp = finalIpInfo.asn.org_name;
+      }
     }
 
     if (options.fullResult) {
@@ -699,8 +1106,15 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     return destinationUrl;
 
   } finally {
+    try {
+      proxyDetails.dataUsedKb = Math.round(bytesTransferred / 1024);
+      proxyDetails.blockedCount = blockedRequestsCount + mockedRequestsCount;
+      proxyDetails.mockedCount = mockedRequestsCount;
+      log(`Bandwidth report: ~${proxyDetails.dataUsedKb} KB consumed (${proxyDetails.blockedCount} requests neutralized: ${blockedRequestsCount} blocked, ${mockedRequestsCount} smart-mocked)`);
+    } catch (_) {}
     await browser.close().catch(() => {});
   }
 }
 
-module.exports = { expandGplinks, getChromePath, getProxy };
+module.exports = { expandGplinks, getChromePath, getProxy, getScrapingBrowserConfig };
+

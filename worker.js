@@ -127,6 +127,10 @@ function sendClickSuccessTelegram(data) {
     ? `\n├ ⏳ <b>Next Click:</b> in ${nextDelaySec}s (~${(nextDelaySec / 60).toFixed(1)}m)`
     : '';
 
+  const dataUsage = proxyInfo.dataUsedKb !== undefined
+    ? `\n├ 📦 <b>Bandwidth:</b> ~${proxyInfo.dataUsedKb} KB (${proxyInfo.blockedCount || 0} ads/media blocked)`
+    : '';
+
   const text =
 `✅ <b>Click #${attempt} SUCCESS</b>
 
@@ -136,7 +140,7 @@ function sendClickSuccessTelegram(data) {
 🌍 <b>Proxy & Rotation:</b>
 ├ 🏳️ <b>Country:</b> ${countryDisplay}
 ├ 🌐 <b>IP Address:</b> <code>${ip}</code>
-├ 🏢 <b>Network:</b> ${isp} ${city}
+├ 🏢 <b>Network:</b> ${isp} ${city}${dataUsage}
 └ 🏷️ <b>Session:</b> <code>${sessionId}</code>
 
 ⏱ <b>Performance:</b>
@@ -161,6 +165,13 @@ function sendClickFailureTelegram(data) {
   const ip = proxyInfo.ip && proxyInfo.ip !== 'Pending...' ? proxyInfo.ip : 'Unavailable';
   const sessionId = proxyInfo.sessionId || 'N/A';
   const cleanError = (error || 'Unknown error').replace(/</g, '&lt;').replace(/>/g, '&gt;').substring(0, 200);
+  const isSuspended = (error || '').includes('suspended') || proxyInfo.isSuspended;
+  const billingNotice = isSuspended
+    ? '\n💳 <b>Billing Alert:</b> Bright Data account suspended — activate at brightdata.com/cp/setting/billing\n'
+    : '';
+  const dataUsage = proxyInfo.dataUsedKb !== undefined
+    ? `\n├ 📦 <b>Bandwidth:</b> ~${proxyInfo.dataUsedKb} KB (${proxyInfo.blockedCount || 0} ads blocked)`
+    : '';
   const rate = stats.totalAttempts > 0
     ? ((stats.successes / stats.totalAttempts) * 100).toFixed(1)
     : '0.0';
@@ -174,10 +185,10 @@ function sendClickFailureTelegram(data) {
 
 🔗 <b>Source:</b> ${link}
 ⚠️ <b>Reason:</b> <code>${cleanError}</code>
-
+${billingNotice}
 🌍 <b>Proxy & Rotation:</b>
 ├ 🏳️ <b>Country:</b> ${countryDisplay}
-├ 🌐 <b>IP Address:</b> <code>${ip}</code>
+├ 🌐 <b>IP Address:</b> <code>${ip}</code>${dataUsage}
 └ 🏷️ <b>Session:</b> <code>${sessionId}</code>
 
 ⏱ <b>Execution:</b>
@@ -792,13 +803,13 @@ async function runWorker() {
         let expandContext = {};
 
         try {
-          // Call expandLink to resolve the link with a hard 240s (4 min) timeout
-          const CLICK_TIMEOUT_MS = 240000;
+          // Call expandLink to resolve the link with a hard 160s timeout
+          const CLICK_TIMEOUT_MS = 160000;
 
           const attemptExpand = async () => {
             let timeoutHandle;
             const timeoutPromise = new Promise((_, reject) => {
-              timeoutHandle = setTimeout(() => reject(new Error('Click resolution timed out after 240s')), CLICK_TIMEOUT_MS);
+              timeoutHandle = setTimeout(() => reject(new Error('Click resolution timed out after 160s')), CLICK_TIMEOUT_MS);
             });
             return await Promise.race([
               expandLink(currentLink, { debug: true, fullResult: true, context: expandContext }),
@@ -814,9 +825,16 @@ async function runWorker() {
           try {
             expandOutput = await attemptExpand();
           } catch (firstErr) {
-            // Auto-retry once on "IP address changed" errors with a fresh proxy session
-            if (firstErr.message && firstErr.message.includes('IP address changed')) {
-              logWarning(`IP changed mid-session on ${currentLink}. Retrying with a fresh proxy session in 5s...`);
+            // Auto-retry once on "IP address changed", Turnstile failed, or timeout errors with a fresh session
+            const isRetryable = firstErr.message && (
+              firstErr.message.includes('IP address changed') ||
+              firstErr.message.includes('Timed out waiting for destination link') ||
+              firstErr.message.includes('timed out') ||
+              firstErr.message.includes('Turnstile solver failed') ||
+              firstErr.message.includes('Publisher flow did not redirect')
+            );
+            if (isRetryable) {
+              logWarning(`Attempt failed on ${currentLink} (${firstErr.message}). Auto-retrying once with a fresh session in 5s...`);
               killOrphanChromium();
               await new Promise(r => setTimeout(r, 5000));
               expandContext = {};
