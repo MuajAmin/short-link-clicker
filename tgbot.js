@@ -539,6 +539,7 @@ ${stateEmoji} <b>Current State:</b> ${state}
         { text: '☁️ Browser API Config', callback_data: 'browser_api_config' }
       ],
       [
+        { text: '🔄 Restart Worker', callback_data: 'worker_restart_confirm' },
         { text: '« Back to Menu', callback_data: 'main_menu' }
       ]
     ];
@@ -587,6 +588,7 @@ ${stateEmoji} <b>Current State:</b> ${state}
         { text: '🌍 Countries', callback_data: 'set_proxy_countries' }
       ],
       [
+        { text: '🔄 Restart Worker', callback_data: 'worker_restart_confirm' },
         { text: '« Back to Settings', callback_data: 'settings' }
       ]
     ];
@@ -635,6 +637,7 @@ ${stateEmoji} <b>Current State:</b> ${state}
         { text: '🌍 Countries', callback_data: 'set_brd_countries' }
       ],
       [
+        { text: '🔄 Restart Worker', callback_data: 'worker_restart_confirm' },
         { text: '« Back to Settings', callback_data: 'settings' }
       ]
     ];
@@ -1069,10 +1072,12 @@ ${statusIcon} <b>Status:</b> ${statusText}
 
         case 'worker_restart_yes':
           await this.answerCallback(callbackQuery.id, '🔄 Restarting worker...', true);
-          await this.sendMessage('🔄 <b>Restarting worker via PM2...</b>\n\nPlease wait 10-15 seconds...');
+          await this.sendMessage('🔄 <b>Restarting worker via PM2 with updated env...</b>\n\nPlease wait 10-15 seconds...');
           try {
-            execSync('pm2 restart autoclicker', { timeout: 10000 });
-          } catch (_) {}
+            execSync('pm2 restart autoclicker --update-env', { timeout: 15000 });
+          } catch (_) {
+            try { execSync('pm2 restart 0 --update-env', { timeout: 15000 }); } catch (_) {}
+          }
           break;
 
         case 'worker_cleanup':
@@ -1111,11 +1116,48 @@ ${statusIcon} <b>Status:</b> ${statusText}
         case 'set_concurrency':
           this.awaitingInput = { type: 'set_concurrency' };
           await this.editMessage(chatId, msgId,
-            `🔀 <b>Set Concurrency</b>\n\nCurrent: <b>${process.env.CONCURRENCY || '2'} parallel slots</b>\n\n📝 Send new value (1-5):\n\n⚠️ <i>Restart required after changing.</i>`,
-            [[{ text: '❌ Cancel', callback_data: 'settings' }]]
+            `🔀 <b>Set Concurrency (Parallel Slots)</b>\n\n` +
+            `Current: <b>${process.env.CONCURRENCY || '2'} parallel slots</b>\n\n` +
+            `<i>Choose quick slots below or send a number (1-5):</i>\n\n` +
+            `⚠️ <i>Restart worker after changing to apply new slot count.</i>`,
+            [
+              [
+                { text: '1️⃣ 1 Slot', callback_data: 'concurrency_1' },
+                { text: '2️⃣ 2 Slots', callback_data: 'concurrency_2' },
+                { text: '3️⃣ 3 Slots', callback_data: 'concurrency_3' }
+              ],
+              [
+                { text: '4️⃣ 4 Slots', callback_data: 'concurrency_4' },
+                { text: '5️⃣ 5 Slots', callback_data: 'concurrency_5' }
+              ],
+              [
+                { text: '« Back to Settings', callback_data: 'settings' }
+              ]
+            ]
           );
           await this.answerCallback(callbackQuery.id);
           break;
+
+        case 'concurrency_1':
+        case 'concurrency_2':
+        case 'concurrency_3':
+        case 'concurrency_4':
+        case 'concurrency_5': {
+          const val = data.replace('concurrency_', '');
+          this.updateEnvVar('CONCURRENCY', val);
+          process.env.CONCURRENCY = val;
+          await this.answerCallback(callbackQuery.id, `🔀 Concurrency set to ${val} slots!`, true);
+          await this.editMessage(chatId, msgId,
+            `✅ <b>Concurrency updated to ${val} slots!</b>\n\n` +
+            `⚠️ <i>Restart worker to apply this slot count immediately.</i>`,
+            [
+              [{ text: '🔄 Restart Worker Now', callback_data: 'worker_restart_yes' }],
+              [{ text: '⚙️ Settings', callback_data: 'settings' }],
+              [{ text: '🏠 Main Menu', callback_data: 'main_menu' }]
+            ]
+          );
+          break;
+        }
 
         case 'toggle_browser': {
           const current = process.env.BROWSER_MODE || 'scraping_browser';
@@ -1393,6 +1435,30 @@ ${statusIcon} <b>Status:</b> ${statusText}
           [{ text: '🔄 Refresh', callback_data: 'sysinfo' }],
           [{ text: '🏠 Main Menu', callback_data: 'main_menu' }]
         ]);
+        break;
+
+      case '/settings':
+        await this.sendMessageWithKeyboard(this.getSettingsText(), this.getSettingsKeyboard());
+        break;
+
+      case '/proxy':
+        await this.sendMessageWithKeyboard(this.getProxyConfigText(), this.getProxyConfigKeyboard());
+        break;
+
+      case '/browser':
+        await this.sendMessageWithKeyboard(this.getBrowserApiConfigText(), this.getBrowserApiConfigKeyboard());
+        break;
+
+      case '/restart':
+        await this.sendMessageWithKeyboard(
+          `⚠️ <b>Restart Worker?</b>\n\nThis will restart autoclicker via PM2 and reload all updated settings from .env.`,
+          [
+            [
+              { text: '✅ Yes, Restart', callback_data: 'worker_restart_yes' },
+              { text: '❌ Cancel', callback_data: 'main_menu' }
+            ]
+          ]
+        );
         break;
 
       default:
