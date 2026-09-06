@@ -42,45 +42,14 @@ function extractToken(url) {
   } catch (_) {
     return '';
   }
-}
+const bdPool = require('./brightDataPool');
 
 /**
- * Load proxy from .env (Bright Data) first, then fall back to proxies.txt
+ * Load proxy from Bright Data pool first, then fall back to proxies.txt
  */
-function getProxy(targetCountry = null) {
-  const bdHost = process.env.BRIGHT_DATA_PROXY_HOST;
-  const bdPort = process.env.BRIGHT_DATA_PROXY_PORT;
-  const bdUser = process.env.BRIGHT_DATA_PROXY_USERNAME;
-  const bdPass = process.env.BRIGHT_DATA_PROXY_PASSWORD;
-
-  if (bdHost && bdPort && bdUser && bdPass) {
-    const sessionId = `drop${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
-    const countriesRaw = process.env.BRIGHT_DATA_COUNTRIES || '';
-    const countries = countriesRaw.split(',').map(c => c.trim().toLowerCase()).filter(Boolean);
-    let countryTag = '';
-    let pickedCountry = targetCountry ? targetCountry.toLowerCase() : '';
-    if (!pickedCountry && countries.length > 0) {
-      pickedCountry = countries[Math.floor(Math.random() * countries.length)];
-    }
-    if (pickedCountry) {
-      countryTag = `-country-${pickedCountry}`;
-    }
-
-    let usernameWithSession = bdUser;
-    if (countryTag && !bdUser.includes('-country-')) {
-      usernameWithSession += countryTag;
-    }
-    if (!usernameWithSession.includes('-session-')) {
-      usernameWithSession += `-session-${sessionId}`;
-    }
-
-    return {
-      proxy: { host: bdHost, port: parseInt(bdPort, 10), username: usernameWithSession, password: bdPass },
-      source: `.env (Bright Data${countryTag ? ' ' + countryTag.replace('-country-', '').toUpperCase() : ''})`,
-      country: pickedCountry ? pickedCountry.toUpperCase() : 'ANY',
-      sessionId: sessionId
-    };
-  }
+function getProxy(targetCountry = null, slotId = null) {
+  const poolProxy = bdPool.getProxyConfig(targetCountry, slotId);
+  if (poolProxy) return poolProxy;
 
   // Fallback to proxies.txt
   try {
@@ -322,7 +291,8 @@ async function expandDroplink(shortlinkUrl, options = {}) {
   log(`🚀 Starting expansion for token: ${token} (${shortlinkUrl})`);
 
   // Proxy Configuration
-  const proxyConfig = options.proxy || getProxy(options.country || null);
+  const slotId = options.slotId || null;
+  const proxyConfig = options.proxy || getProxy(options.country || null, slotId);
   let proxyAgent = null;
   if (proxyConfig && proxyConfig.proxy) {
     const p = proxyConfig.proxy;

@@ -19,6 +19,8 @@ const puppeteer = require('rebrowser-puppeteer-core');
 
 const PROXIES_FILE = path.join(__dirname, 'proxies.txt');
 
+const bdPool = require('./brightDataPool');
+
 /**
  * Identify if a URL belongs to ouo.io or ouo.press
  */
@@ -40,47 +42,10 @@ function extractToken(url) {
 }
 
 /**
- * Load Bright Data Scraping Browser WebSocket endpoint
+ * Load Bright Data Scraping Browser WebSocket endpoint from pool
  */
-function getScrapingBrowserConfig(targetCountry = null) {
-  const host = process.env.BRD_BROWSER_HOST || 'brd.superproxy.io';
-  const port = process.env.BRD_BROWSER_PORT || 9222;
-  const user = process.env.BRD_BROWSER_USERNAME;
-  const pass = process.env.BRD_BROWSER_PASSWORD;
-
-  if (!user || !pass) return null;
-
-  const sessionId = `ouo${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
-  const countriesRaw = process.env.BRD_BROWSER_COUNTRIES || process.env.BRIGHT_DATA_COUNTRIES || '';
-  const countries = countriesRaw.split(',').map(c => c.trim().toLowerCase()).filter(Boolean);
-  let countryTag = '';
-  let pickedCountry = targetCountry ? targetCountry.toLowerCase() : '';
-
-  if (!pickedCountry && countries.length > 0) {
-    pickedCountry = countries[Math.floor(Math.random() * countries.length)];
-  }
-  if (pickedCountry) {
-    countryTag = `-country-${pickedCountry}`;
-  }
-
-  let username = user;
-  if (countryTag && !username.includes('-country-')) {
-    username += countryTag;
-  }
-  if (!username.includes('-session-')) {
-    username += `-session-${sessionId}`;
-  }
-
-  const encodedUser = encodeURIComponent(username);
-  const encodedPass = encodeURIComponent(pass);
-  const wsEndpoint = `wss://${encodedUser}:${encodedPass}@${host}:${port}`;
-
-  return {
-    wsEndpoint,
-    country: pickedCountry ? pickedCountry.toUpperCase() : 'ANY',
-    sessionId,
-    source: `Bright Data Scraping Browser (${pickedCountry ? pickedCountry.toUpperCase() : 'Global'})`
-  };
+function getScrapingBrowserConfig(targetCountry = null, slotId = null) {
+  return bdPool.getScrapingBrowserConfig(targetCountry, slotId);
 }
 
 /**
@@ -106,10 +71,11 @@ async function expandOuo(shortlinkUrl, options = {}) {
     throw new Error(`Invalid ouo.io URL: ${shortlinkUrl}`);
   }
 
+  const slotId = options.slotId || null;
   const targetCountry = options.country || null;
-  const sbrConfig = getScrapingBrowserConfig(targetCountry);
+  const sbrConfig = getScrapingBrowserConfig(targetCountry, slotId);
   if (!sbrConfig) {
-    throw new Error('Bright Data Scraping Browser credentials (BRD_BROWSER_USERNAME / BRD_BROWSER_PASSWORD) are required for ouo.io');
+    throw new Error('Bright Data Scraping Browser credentials are required for ouo.io');
   }
 
   log(`🚀 Starting expansion for token: ${token} (${shortlinkUrl})`);

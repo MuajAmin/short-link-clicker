@@ -581,7 +581,7 @@ async function runSlot(slotId) {
           timeoutHandle = setTimeout(() => reject(new Error('Click resolution timed out after 270s')), CLICK_TIMEOUT_MS);
         });
         return await Promise.race([
-          expandLink(currentLink, { debug: true, fullResult: true, context: expandContext, country: countryToUse }),
+          expandLink(currentLink, { debug: true, fullResult: true, context: expandContext, country: countryToUse, slotId }),
           timeoutPromise
         ]).finally(() => {
           clearTimeout(timeoutHandle);

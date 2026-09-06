@@ -13,6 +13,7 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const { connect } = require('puppeteer-real-browser');
+const bdPool = require('./brightDataPool');
 
 const PROXIES_FILE = path.join(__dirname, 'proxies.txt');
 
@@ -107,55 +108,13 @@ function fetchProxyIpInfo(proxy) {
 }
 
 /**
- * Load proxy from .env (Bright Data) first, then fall back to proxies.txt
+ * Load proxy from Bright Data pool first, then fall back to proxies.txt
  */
-function getProxy(targetCountry = null) {
-  // Priority 1: .env Bright Data residential/ISP proxy
-  const bdHost = process.env.BRIGHT_DATA_PROXY_HOST;
-  const bdPort = process.env.BRIGHT_DATA_PROXY_PORT;
-  const bdUser = process.env.BRIGHT_DATA_PROXY_USERNAME;
-  const bdPass = process.env.BRIGHT_DATA_PROXY_PASSWORD;
+function getProxy(targetCountry = null, slotId = null) {
+  const poolProxy = bdPool.getProxyConfig(targetCountry, slotId);
+  if (poolProxy) return poolProxy;
 
-  if (bdHost && bdPort && bdUser && bdPass) {
-    // Generate a unique session ID per click to get a fresh IP, but keep it
-    // stable within the click so the IP stays pinned throughout the entire
-    // multi-phase gplinks flow (Phase 1 → Phase 2 → Phase 3).
-    // Bright Data ISP/residential proxies bind a session to a single IP as
-    // long as the same session-ID is used, preventing "IP Address Changed"
-    // errors on gplinks.
-    const sessionId = `s${Date.now()}${Math.random().toString(36).slice(2, 8)}`;
-
-    // Pick a country: explicit targetCountry or random from BRIGHT_DATA_COUNTRIES
-    const countriesRaw = process.env.BRIGHT_DATA_COUNTRIES || '';
-    const countries = countriesRaw.split(',').map(c => c.trim().toLowerCase()).filter(Boolean);
-    let countryTag = '';
-    let pickedCountry = targetCountry ? targetCountry.toLowerCase() : '';
-    if (!pickedCountry && countries.length > 0) {
-      pickedCountry = countries[Math.floor(Math.random() * countries.length)];
-    }
-    if (pickedCountry) {
-      countryTag = `-country-${pickedCountry}`;
-      console.log(`[Proxy] 🌍 Selected country: ${pickedCountry.toUpperCase()} (from ${countries.join(', ') || pickedCountry})`);
-    }
-
-    // Build username: base + country + session
-    let usernameWithSession = bdUser;
-    if (countryTag && !bdUser.includes('-country-')) {
-      usernameWithSession += countryTag;
-    }
-    if (!usernameWithSession.includes('-session-')) {
-      usernameWithSession += `-session-${sessionId}`;
-    }
-
-    return {
-      proxy: { host: bdHost, port: parseInt(bdPort, 10), username: usernameWithSession, password: bdPass },
-      source: `.env (Bright Data${countryTag ? ' ' + countryTag.replace('-country-', '').toUpperCase() : ''} session ${sessionId})`,
-      country: pickedCountry ? pickedCountry.toUpperCase() : 'ANY',
-      sessionId: sessionId
-    };
-  }
-
-  // Priority 2: proxies.txt file
+  // Fallback to proxies.txt file
   try {
     if (!fs.existsSync(PROXIES_FILE)) return { proxy: null, source: 'direct', country: 'DIRECT', sessionId: 'none' };
     const lines = fs.readFileSync(PROXIES_FILE, 'utf-8').split('\n');
@@ -187,50 +146,11 @@ function getProxy(targetCountry = null) {
   return { proxy: null, source: 'direct', country: 'DIRECT', sessionId: 'none' };
 }
 
-
 /**
- * Load Bright Data Scraping Browser (Browser API) WebSocket configuration
+ * Load Bright Data Scraping Browser (Browser API) WebSocket configuration from pool
  */
-function getScrapingBrowserConfig(targetCountry = null) {
-  const host = process.env.BRD_BROWSER_HOST || 'brd.superproxy.io';
-  const port = process.env.BRD_BROWSER_PORT || 9222;
-  const user = process.env.BRD_BROWSER_USERNAME;
-  const pass = process.env.BRD_BROWSER_PASSWORD;
-
-  if (!user || !pass) return null;
-
-  const sessionId = `s${Date.now()}${Math.random().toString(36).slice(2, 8)}`;
-  const countriesRaw = process.env.BRD_BROWSER_COUNTRIES || process.env.BRIGHT_DATA_COUNTRIES || '';
-  const countries = countriesRaw.split(',').map(c => c.trim().toLowerCase()).filter(Boolean);
-  let countryTag = '';
-  let pickedCountry = targetCountry ? targetCountry.toLowerCase() : '';
-
-  if (!pickedCountry && countries.length > 0) {
-    pickedCountry = countries[Math.floor(Math.random() * countries.length)];
-  }
-  if (pickedCountry) {
-    countryTag = `-country-${pickedCountry}`;
-    console.log(`[BrowserAPI] 🌍 Selected country: ${pickedCountry.toUpperCase()} (from ${countries.join(', ') || pickedCountry})`);
-  }
-
-  let username = user;
-  if (countryTag && !username.includes('-country-')) {
-    username += countryTag;
-  }
-  if (!username.includes('-session-')) {
-    username += `-session-${sessionId}`;
-  }
-
-  const encodedUser = encodeURIComponent(username);
-  const encodedPass = encodeURIComponent(pass);
-  const wsEndpoint = `wss://${encodedUser}:${encodedPass}@${host}:${port}`;
-
-  return {
-    wsEndpoint,
-    country: pickedCountry ? pickedCountry.toUpperCase() : 'ANY',
-    sessionId,
-    source: `Bright Data Scraping Browser (${pickedCountry ? pickedCountry.toUpperCase() : 'Global'})`
-  };
+function getScrapingBrowserConfig(targetCountry = null, slotId = null) {
+  return bdPool.getScrapingBrowserConfig(targetCountry, slotId);
 }
 
 /**
@@ -249,9 +169,10 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     if (debug) console.log('[GPLinks]', ...args);
   };
 
+  const slotId = options.slotId || null;
   const engineMode = (options.mode || process.env.BROWSER_MODE || 'scraping_browser').toLowerCase();
   const targetCountry = options.country || null;
-  const sbrConfig = engineMode === 'scraping_browser' ? getScrapingBrowserConfig(targetCountry) : null;
+  const sbrConfig = engineMode === 'scraping_browser' ? getScrapingBrowserConfig(targetCountry, slotId) : null;
   const isScrapingBrowser = engineMode === 'scraping_browser' && !!sbrConfig;
 
   let proxyResult;
@@ -278,7 +199,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     log(`[Engine] Using Local Chromium + Real-Browser + ISP Proxy`);
     proxyResult = options.proxy
       ? { proxy: options.proxy, source: 'custom', country: 'CUSTOM', sessionId: 'custom' }
-      : getProxy(targetCountry);
+      : getProxy(targetCountry, slotId);
     proxy = proxyResult.proxy;
     proxyDetails.country = proxyResult.country || 'ANY';
     proxyDetails.countryCode = proxyResult.country || 'ANY';
