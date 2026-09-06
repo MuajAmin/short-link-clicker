@@ -27,9 +27,10 @@ const { execSync } = require('child_process');
 const { expandGplinks } = require('./expandGplinks');
 const { expandDroplink, isDroplink } = require('./expandDroplink');
 const { expandShrinkme, isShrinkme } = require('./expandShrinkme');
+const { expandOuo, isOuo } = require('./expandOuo');
 
 /**
- * Expand shortlinks using the appropriate provider engine (GPLinks, Droplink, or ShrinkMe)
+ * Expand shortlinks using the appropriate provider engine (GPLinks, Droplink, ShrinkMe, or ouo.io)
  */
 async function expandLink(url, options = {}) {
   if (isDroplink(url)) {
@@ -37,6 +38,9 @@ async function expandLink(url, options = {}) {
   }
   if (isShrinkme(url)) {
     return await expandShrinkme(url, options);
+  }
+  if (isOuo(url)) {
+    return await expandOuo(url, options);
   }
   return await expandGplinks(url, options);
 }
