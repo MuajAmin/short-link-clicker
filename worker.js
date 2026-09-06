@@ -25,11 +25,15 @@ const path = require('path');
 const https = require('https');
 const { execSync } = require('child_process');
 const { expandGplinks } = require('./expandGplinks');
+const { expandDroplink, isDroplink } = require('./expandDroplink');
 
 /**
- * Expand shortlinks using the GPLinks expansion engine
+ * Expand shortlinks using the appropriate provider engine (GPLinks or Droplink)
  */
 async function expandLink(url, options = {}) {
+  if (isDroplink(url)) {
+    return await expandDroplink(url, options);
+  }
   return await expandGplinks(url, options);
 }
 
