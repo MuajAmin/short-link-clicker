@@ -482,7 +482,23 @@ ${stateEmoji} <b>Current State:</b> ${state}
         return '📊 No earnings data yet.';
       }
 
-      const content = fs.readFileSync(EARNINGS_LOG, 'utf8').trim();
+      // Memory-optimized: read only the last 100KB instead of entire file
+      const stat = fs.statSync(EARNINGS_LOG);
+      const readSize = Math.min(stat.size, 100 * 1024);
+      let content;
+      if (readSize < stat.size) {
+        const fd = fs.openSync(EARNINGS_LOG, 'r');
+        const buffer = Buffer.alloc(readSize);
+        fs.readSync(fd, buffer, 0, readSize, stat.size - readSize);
+        fs.closeSync(fd);
+        content = buffer.toString('utf8');
+        // Drop first partial line (we likely started mid-line)
+        const firstNewline = content.indexOf('\n');
+        if (firstNewline > 0) content = content.slice(firstNewline + 1);
+      } else {
+        content = fs.readFileSync(EARNINGS_LOG, 'utf8');
+      }
+      content = content.trim();
       if (!content) return '📊 No earnings data yet.';
 
       const lines = content.split('\n');

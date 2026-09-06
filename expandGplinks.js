@@ -317,7 +317,8 @@ async function expandGplinks(shortlinkUrl, options = {}) {
           browserWSEndpoint: sbrConfig.wsEndpoint
         });
         page = await browser.newPage();
-        await page.setViewport({ width: 1280, height: 800 });
+        // Smaller viewport = smaller responsive images = less bandwidth
+        await page.setViewport({ width: 800, height: 600 });
         proxyDetails.ip = 'Scraping Browser Cloud';
         proxyDetails.isp = 'Bright Data Scraping Browser';
         break;
@@ -393,7 +394,231 @@ async function expandGplinks(shortlinkUrl, options = {}) {
   let allowedRequestsCount = 0;
 
   try {
-    if (!isScrapingBrowser) {
+    if (isScrapingBrowser) {
+      // ── BANDWIDTH OPTIMIZATION FOR SCRAPING BROWSER (CDP Fetch API) ──
+      // Bright Data Scraping Browser: 1 MB = 5 credits
+      // Without blocking: ~5-20 MB per click = 25-100 credits wasted on ads/images
+      // With blocking: ~0.5-2 MB per click = 2-10 credits (80-90% savings!)
+      // ──────────────────────────────────────────────────────────────────
+
+      try {
+        cdpClient = await page.target().createCDPSession();
+        log('[BW-Save] Created CDP session for bandwidth optimization');
+
+        // Inject anti ad-blocker detection scripts BEFORE any page loads
+        await page.evaluateOnNewDocument(() => {
+          Object.defineProperty(window, 'adsbygoogle', {
+            value: { loaded: true, push() { return this; }, length: 1 },
+            writable: true, configurable: true
+          });
+          window.canRunAds = true;
+          window.isAdBlockActive = false;
+          window.googletag = window.googletag || {
+            cmd: [], pubads: () => ({
+              addEventListener() {}, enableSingleRequest() {},
+              setTargeting() {}, collapseEmptyDivs() {}
+            }), enableServices() {}
+          };
+
+          const AD_PATTERNS = [
+            'adsbygoogle', 'ad-slot', 'ad-container', 'ad_unit',
+            'adsbox', 'ad-banner', 'adbanner', 'ad-placeholder',
+            'google-ad', 'sponsor', 'adwrapper', 'ad-wrapper'
+          ];
+          function isAdElement(el) {
+            if (!el || !el.getAttribute) return false;
+            const id = (el.id || '').toLowerCase();
+            const cls = (typeof el.className === 'string' ? el.className : '').toLowerCase();
+            const dataAd = el.getAttribute('data-ad-slot') || el.getAttribute('data-ad-client');
+            return dataAd || AD_PATTERNS.some(p => id.includes(p) || cls.includes(p));
+          }
+          const origOH = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight');
+          if (origOH && origOH.get) {
+            Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+              get() { const r = origOH.get.call(this); return (r === 0 && isAdElement(this)) ? 250 : r; },
+              configurable: true
+            });
+          }
+          const origOW = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth');
+          if (origOW && origOW.get) {
+            Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+              get() { const r = origOW.get.call(this); return (r === 0 && isAdElement(this)) ? 728 : r; },
+              configurable: true
+            });
+          }
+        });
+
+        // CDP Fetch-based interception: block/stub ads, images, fonts, media
+        await cdpClient.send('Fetch.enable', {
+          patterns: [{ requestStage: 'Request' }],
+          handleAuthRequests: false
+        });
+
+        // Blocked ad/tracker domains (same list as local browser)
+        const BLOCKED_DOMAINS_SBR = [
+          'doubleclick.net', 'googlesyndication.com', 'googleadservices.com',
+          'google-analytics.com', 'analytics.google.com', 'googletagmanager.com',
+          'googletagservices.com', 'pagead2.googlesyndication.com', '2mdn.net',
+          'adservice.google.com', 'taboola.com', 'outbrain.com', 'mgid.com',
+          'criteo.com', 'criteo.net', 'adnxs.com', 'appnexus.com',
+          'amazon-adsystem.com', 'rubiconproject.com', 'openx.net',
+          'pubmatic.com', 'casalemedia.com', 'indexexchange.com',
+          'facebook.net', 'connect.facebook.net', 'fbcdn.net',
+          'analytics.tiktok.com', 'clarity.ms', 'hotjar.com',
+          'newrelic.com', 'nr-data.net', 'sentry.io', 'mixpanel.com',
+          'segment.io', 'chartbeat.com', 'scorecardresearch.com',
+          'quantserve.com', 'statcounter.com', 'yandex.ru',
+          'connatix.com', 'anyclip.com', 'primis.tech', 'vidazoo.com',
+          'playwire.com', 'jwplayer.com', 'dailymotion.com', 'vimeo.com',
+          'youtube.com', 'ytimg.com', 'popads.net', 'propellerads.com',
+          'adcash.com', 'monetag.com', 'hilltopads.com', 'clickadu.com',
+          'exoclick.com', 'trafficjunky.com', 'adsterra.com',
+          'moatads.com', 'adsrvr.org', 'doubleverify.com',
+          'integralads.com', 'disqus.com', 'addthis.com', 'sharethis.com',
+          'fonts.googleapis.com', 'fonts.gstatic.com',
+          'revcontent.com', 'media.net', 'inmobi.com', 'bidswitch.net',
+          'sharethrough.com', 'triplelift.com', 'smaato.net',
+          'smartadserver.com', 'sovrn.com', 'spotxchange.com'
+        ];
+
+        const BLOCKED_PATTERNS_SBR = [
+          /\/ads?\//i, /\/pagead\//i, /\/adservice\//i, /\/gpt\//i,
+          /prebid/i, /analytics/i, /tracking/i, /telemetry/i,
+          /pixel/i, /beacon/i, /sponsor/i
+        ];
+
+        cdpClient.on('Fetch.requestPaused', async (event) => {
+          const { requestId, request, resourceType } = event;
+          const url = (request.url || '').toLowerCase();
+          const type = (resourceType || '').toLowerCase();
+
+          try {
+            // 1. NEVER block: Cloudflare Turnstile & challenges
+            if (url.includes('challenges.cloudflare.com') || url.includes('cloudflare.com/cdn-cgi/challenge-platform')) {
+              allowedRequestsCount++;
+              await cdpClient.send('Fetch.continueRequest', { requestId }).catch(() => {});
+              return;
+            }
+
+            // 2. NEVER block: GPLinks core pages & essential scripts
+            if (url.includes('gplinks.co') || url.includes('gplinks.com')) {
+              if (type === 'media' || type === 'font') {
+                blockedRequestsCount++;
+                await cdpClient.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }).catch(() => {});
+                return;
+              }
+              allowedRequestsCount++;
+              await cdpClient.send('Fetch.continueRequest', { requestId }).catch(() => {});
+              return;
+            }
+
+            // 3. Block ALL media (video/audio) and fonts everywhere
+            if (type === 'media' || type === 'font') {
+              blockedRequestsCount++;
+              await cdpClient.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }).catch(() => {});
+              return;
+            }
+
+            // 4. Allow WordPress shortlink flow plugin scripts
+            if (url.includes('gpf') || url.includes('gplinks') || url.includes('jquery')) {
+              allowedRequestsCount++;
+              await cdpClient.send('Fetch.continueRequest', { requestId }).catch(() => {});
+              return;
+            }
+
+            // 5. Check ad/tracker domains and patterns
+            const isAdDomain = BLOCKED_DOMAINS_SBR.some(d => url.includes(d));
+            const isAdPattern = BLOCKED_PATTERNS_SBR.some(p => p.test(url));
+
+            // 6. Smart mock ad scripts (stub response — 0 bandwidth + no detection)
+            if (type === 'script' && (isAdDomain || isAdPattern)) {
+              mockedRequestsCount++;
+              await cdpClient.send('Fetch.fulfillRequest', {
+                requestId,
+                responseCode: 200,
+                responseHeaders: [{ name: 'Content-Type', value: 'application/javascript' }],
+                body: Buffer.from(SMART_AD_SCRIPT_STUB).toString('base64')
+              }).catch(() => {});
+              return;
+            }
+
+            // 7. Smart mock ad XHR/fetch
+            if ((type === 'xhr' || type === 'fetch') && (isAdDomain || isAdPattern)) {
+              mockedRequestsCount++;
+              await cdpClient.send('Fetch.fulfillRequest', {
+                requestId,
+                responseCode: 200,
+                responseHeaders: [{ name: 'Content-Type', value: 'application/json' }],
+                body: Buffer.from('{"status":"ok","success":true,"ads":[]}').toString('base64')
+              }).catch(() => {});
+              return;
+            }
+
+            // 8. Block/mock images (except Cloudflare/Turnstile)
+            if (type === 'image') {
+              if (url.includes('cloudflare') || url.includes('turnstile')) {
+                allowedRequestsCount++;
+                await cdpClient.send('Fetch.continueRequest', { requestId }).catch(() => {});
+                return;
+              }
+              // Return 1x1 transparent GIF for ad pixels, block others
+              if (isAdDomain || isAdPattern || url.includes('pixel') || url.includes('beacon')) {
+                mockedRequestsCount++;
+                await cdpClient.send('Fetch.fulfillRequest', {
+                  requestId,
+                  responseCode: 200,
+                  responseHeaders: [{ name: 'Content-Type', value: 'image/gif' }],
+                  body: TRANSPARENT_1PX_GIF.toString('base64')
+                }).catch(() => {});
+                return;
+              }
+              // Block ALL other images (article images, thumbnails etc.)
+              blockedRequestsCount++;
+              await cdpClient.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }).catch(() => {});
+              return;
+            }
+
+            // 9. Block third-party iframes with empty HTML
+            if (type === 'sub_frame' || type === 'iframe') {
+              if (!url.includes('challenges.cloudflare.com') && !url.includes('gplinks.co') && !url.includes('gplinks.com')) {
+                mockedRequestsCount++;
+                await cdpClient.send('Fetch.fulfillRequest', {
+                  requestId,
+                  responseCode: 200,
+                  responseHeaders: [{ name: 'Content-Type', value: 'text/html' }],
+                  body: Buffer.from('<!DOCTYPE html><html><head></head><body></body></html>').toString('base64')
+                }).catch(() => {});
+                return;
+              }
+            }
+
+            // 10. Block ad stylesheets
+            if (type === 'stylesheet' && (isAdDomain || url.includes('fonts.googleapis.com'))) {
+              mockedRequestsCount++;
+              await cdpClient.send('Fetch.fulfillRequest', {
+                requestId,
+                responseCode: 200,
+                responseHeaders: [{ name: 'Content-Type', value: 'text/css' }],
+                body: Buffer.from('').toString('base64')
+              }).catch(() => {});
+              return;
+            }
+
+            // 11. Allow everything else (essential HTML, CSS, JS for the flow)
+            allowedRequestsCount++;
+            await cdpClient.send('Fetch.continueRequest', { requestId }).catch(() => {});
+          } catch (err) {
+            // If CDP session is dead, just try to continue
+            try { await cdpClient.send('Fetch.continueRequest', { requestId }).catch(() => {}); } catch (_) {}
+          }
+        });
+
+        log('[BW-Save] CDP Fetch interception active — ads/images/fonts/media blocked');
+      } catch (cdpErr) {
+        log('[BW-Save] CDP bandwidth optimization failed (non-fatal):', cdpErr.message);
+        // Continue without optimization — better than crashing
+      }
+    } else if (!isScrapingBrowser) {
       // ── ANTI AD-BLOCKER DETECTION + BANDWIDTH OPTIMIZATION (Local Browser) ──
       // Strategy: Smart Mocking for ad scripts/XHR/pixels (0 proxy bandwidth + 0 detection)
       // and block heavy media/images locally (huge megabyte savings)
@@ -538,9 +763,9 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       /sponsor/i
     ];
 
-    let bytesTransferred = 0;
-    let blockedRequestsCount = 0;
-    let allowedRequestsCount = 0;
+    bytesTransferred = 0;
+    blockedRequestsCount = 0;
+    allowedRequestsCount = 0;
 
     page.on('response', (res) => {
       try {
@@ -791,17 +1016,48 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     log('Phase 2: Handling Publisher Blog steps on:', page.url());
 
     // Wait for WordPress gplinks-flow plugin to initialize
+    // Extended timeout and broader detection for various publisher site implementations
+    const gpfInitTimeout = isScrapingBrowser ? 50000 : 40000;
     await page.waitForFunction(() => {
-      return (typeof window.gpfConfig !== 'undefined' && !!window.gpfConfig) ||
-             document.querySelector('.gpf-flow') !== null;
-    }, { timeout: 35000 });
+      // Check all known gpf-flow plugin indicators
+      if (typeof window.gpfConfig !== 'undefined' && !!window.gpfConfig) return true;
+      if (typeof window.gpfBoot !== 'undefined' && !!window.gpfBoot) return true;
+      if (document.querySelector('.gpf-flow')) return true;
+      if (document.querySelector('.gpf-flow-mount')) return true;
+      if (document.querySelector('[data-gpf]')) return true;
+      if (document.querySelector('.gpf-timer-text')) return true;
+      if (document.querySelector('.gpf-btn--verify')) return true;
+      if (document.querySelector('.gpf-step-info')) return true;
+      // Some publishers use a different container class
+      if (document.querySelector('#gpf-container')) return true;
+      if (document.querySelector('.gplinks-flow')) return true;
+      return false;
+    }, { timeout: gpfInitTimeout }).catch(async (err) => {
+      // If gpf-flow didn't initialize, try injecting the plugin bootstrap manually
+      log('gpf-flow init timeout, attempting manual bootstrap...');
+      const bootstrapResult = await page.evaluate(() => {
+        // Check if there's a gpf script tag that hasn't executed yet
+        const scripts = document.querySelectorAll('script[src*="gpf"], script[src*="gplinks"]');
+        if (scripts.length > 0) return { found: true, count: scripts.length };
+        // Check if there's a data-gpf-rest attribute anywhere
+        const restEl = document.querySelector('[data-gpf-rest]');
+        if (restEl) return { found: true, rest: restEl.getAttribute('data-gpf-rest') };
+        return { found: false };
+      }).catch(() => ({ found: false }));
+      log('Bootstrap check result:', JSON.stringify(bootstrapResult));
+      // Don't throw - let the flow continue to try DOM clicks or REST fallback
+    });
 
     log('gplinks-flow initialized. Advancing through steps via DOM...');
 
     // Wait for the steps to complete and navigate to GPLinks Phase 3
     const phase2Start = Date.now();
-    const phase2MaxWaitMs = 105000; // 105s max for 3 steps (15-20s each plus transitions)
+    const phase2MaxWaitMs = 180000; // 180s max for 3 steps (increased for slow publishers)
     let lastContinueClickTime = 0;
+    let lastVerifyClickTime = 0;
+    let stuckIterations = 0; // track how many loops without progress
+    let lastStepText = '';
+    let restApiFallbackAttempted = false;
 
     while (Date.now() - phase2Start < phase2MaxWaitMs) {
       const u = page.url();
@@ -813,22 +1069,85 @@ async function expandGplinks(shortlinkUrl, options = {}) {
         throw new Error(`Publisher redirect resulted in link-error: ${u}`);
       }
 
-      // Check current DOM step elements
+      // Check current DOM step elements with expanded selectors
       const state = await page.evaluate(() => {
-        const timer = document.querySelector('.gpf-timer-text');
-        const verifyBtn = document.querySelector('.gpf-btn--verify');
-        const contBtn = document.querySelector('.gpf-btn--continue');
-        const contWrap = document.querySelector('.gpf-continue-wrap');
-        const info = document.querySelector('.gpf-step-info');
+        // Multiple selector patterns for each element type
+        const timer = document.querySelector('.gpf-timer-text, .gpf-timer, .timer-text, [class*="timer"]');
+        const verifyBtn = document.querySelector('.gpf-btn--verify, .gpf-verify, button[class*="verify"], a[class*="verify"], [data-action="verify"]');
+        const contBtn = document.querySelector('.gpf-btn--continue, .gpf-continue, button[class*="continue"], a[class*="continue"], [data-action="continue"]');
+        const contWrap = document.querySelector('.gpf-continue-wrap, .gpf-continue-wrapper, [class*="continue-wrap"]');
+        const info = document.querySelector('.gpf-step-info, .gpf-step, [class*="step-info"]');
 
-        const isVerifyVisible = verifyBtn ? !verifyBtn.hidden && verifyBtn.offsetParent !== null : false;
-        const isContVisible = contBtn ? !contBtn.hidden && !contBtn.disabled && (contWrap ? !contWrap.hidden : true) && contBtn.offsetParent !== null : false;
+        // Enhanced visibility check — also check for opacity, display
+        function isVisible(el) {
+          if (!el) return false;
+          if (el.hidden) return false;
+          if (el.disabled) return false;
+          const style = window.getComputedStyle(el);
+          if (style.display === 'none') return false;
+          if (style.visibility === 'hidden') return false;
+          if (parseFloat(style.opacity) < 0.1) return false;
+          // offsetParent null check (but not for fixed/sticky positioned)
+          if (el.offsetParent === null && style.position !== 'fixed' && style.position !== 'sticky') return false;
+          return true;
+        }
+
+        const isVerifyVisible = isVisible(verifyBtn);
+        // For continue button: check wrapper hidden state too, but also check without wrapper
+        const isContVisible = isVisible(contBtn) && (contWrap ? !contWrap.hidden : true);
+
+        // Parse timer value — handles "15", "Please wait 15 seconds...", etc.
+        let timerValue = -1;
+        if (timer) {
+          const text = timer.innerText.trim();
+          // Try plain number first
+          const plainNum = parseInt(text, 10);
+          if (!isNaN(plainNum)) {
+            timerValue = plainNum;
+          } else {
+            // Extract number from text like "Please wait 15 seconds..."
+            const numMatch = text.match(/(\d+)/);
+            if (numMatch) timerValue = parseInt(numMatch[1], 10);
+          }
+        }
+
+        // Check if gpfConfig or REST API info is available for direct advance
+        let hasGpfConfig = false;
+        let gpfRestBase = '';
+        let gpfNonce = '';
+        try {
+          if (window.gpfConfig && window.gpfConfig.rest) {
+            hasGpfConfig = true;
+            gpfRestBase = window.gpfConfig.rest;
+            gpfNonce = window.gpfConfig.nonce || '';
+          } else if (window.gpfBoot && window.gpfBoot.rest) {
+            hasGpfConfig = true;
+            gpfRestBase = window.gpfBoot.rest;
+            gpfNonce = window.gpfBoot.nonce || '';
+          }
+        } catch (_) {}
+
+        // Look for any gplinks return URL already present in the page
+        let gplinksReturnUrl = null;
+        const allLinks = document.querySelectorAll('a[href]');
+        for (const a of allLinks) {
+          if ((a.href.includes('gplinks.co') || a.href.includes('gplinks.com')) &&
+              (a.href.includes('?pid=') || a.href.includes('&vid='))) {
+            gplinksReturnUrl = a.href;
+            break;
+          }
+        }
 
         return {
           stepText: info ? info.innerText.trim() : null,
           timerText: timer ? timer.innerText.trim() : null,
+          timerValue,
           isVerifyVisible,
           isContVisible,
+          hasGpfConfig,
+          gpfRestBase,
+          gpfNonce,
+          gplinksReturnUrl,
           url: window.location.href
         };
       }).catch(() => null);
@@ -839,17 +1158,57 @@ async function expandGplinks(shortlinkUrl, options = {}) {
           break;
         }
 
+        // If a gplinks return URL is directly available in the page, navigate to it
+        if (state.gplinksReturnUrl) {
+          log('Found gplinks return URL in page DOM:', state.gplinksReturnUrl);
+          await page.goto(state.gplinksReturnUrl, { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {});
+          await new Promise(r => setTimeout(r, 2000));
+          continue;
+        }
+
+        // Track if we're making progress
+        if (state.stepText && state.stepText !== lastStepText) {
+          lastStepText = state.stepText;
+          stuckIterations = 0;
+        } else {
+          stuckIterations++;
+        }
+
+        log(`Phase 2 step: "${state.stepText}" timer="${state.timerText}" timerVal=${state.timerValue} verify=${state.isVerifyVisible} continue=${state.isContVisible} stuck=${stuckIterations}`);
+
         if (state.isVerifyVisible) {
-          log(`[${state.stepText || 'Flow'}] Countdown finished! Clicking VERIFY button...`);
-          await page.evaluate(() => {
-            const btn = document.querySelector('.gpf-btn--verify');
-            if (btn) {
-              btn.scrollIntoView({ behavior: 'instant', block: 'center' });
-              btn.click();
-              btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+          const now = Date.now();
+          if (now - lastVerifyClickTime > 2000) {
+            lastVerifyClickTime = now;
+            log(`[${state.stepText || 'Flow'}] Countdown finished! Clicking VERIFY button...`);
+            // Scroll into view, then CDP-level click for trusted mouse events
+            await page.evaluate(() => {
+              const btn = document.querySelector('.gpf-btn--verify, .gpf-verify, button[class*="verify"], a[class*="verify"], [data-action="verify"]');
+              if (btn) btn.scrollIntoView({ behavior: 'instant', block: 'center' });
+            }).catch(() => {});
+            await new Promise(r => setTimeout(r, 300));
+            try {
+              const verifySelector = await page.evaluate(() => {
+                const selectors = ['.gpf-btn--verify', '.gpf-verify', 'button[class*="verify"]', 'a[class*="verify"]', '[data-action="verify"]'];
+                for (const s of selectors) {
+                  if (document.querySelector(s)) return s;
+                }
+                return '.gpf-btn--verify';
+              }).catch(() => '.gpf-btn--verify');
+              await page.click(verifySelector);
+            } catch (_) {
+              // Fallback: evaluate-based click
+              await page.evaluate(() => {
+                const btn = document.querySelector('.gpf-btn--verify, .gpf-verify, button[class*="verify"], a[class*="verify"], [data-action="verify"]');
+                if (btn) {
+                  btn.click();
+                  btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                }
+              }).catch(() => {});
             }
-          }).catch(() => {});
-          await new Promise(r => setTimeout(r, 1000));
+            stuckIterations = 0;
+          }
+          await new Promise(r => setTimeout(r, 1500));
           continue;
         }
 
@@ -858,19 +1217,133 @@ async function expandGplinks(shortlinkUrl, options = {}) {
           if (now - lastContinueClickTime > 2000) {
             lastContinueClickTime = now;
             log(`[${state.stepText || 'Flow'}] Verification complete! Clicking CONTINUE button...`);
+            // Scroll into view
             await page.evaluate(() => {
-              const btn = document.querySelector('.gpf-btn--continue');
-              if (btn) {
-                btn.scrollIntoView({ behavior: 'instant', block: 'center' });
-                btn.click();
-                btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-                const a = btn.closest('a') || document.querySelector('.gpf-continue-wrap a');
-                if (a) a.click();
-              }
+              const btn = document.querySelector('.gpf-btn--continue, .gpf-continue, button[class*="continue"], a[class*="continue"], [data-action="continue"]');
+              if (btn) btn.scrollIntoView({ behavior: 'instant', block: 'center' });
             }).catch(() => {});
+            await new Promise(r => setTimeout(r, 300));
+
+            const preClickUrl = state.url;
+            // CDP-level click: prefer the <a> wrapper (triggers navigation), then the button
+            try {
+              const hasWrapLink = await page.evaluate(() => {
+                return !!(document.querySelector('.gpf-continue-wrap a') || document.querySelector('[class*="continue-wrap"] a'));
+              }).catch(() => false);
+              if (hasWrapLink) {
+                const wrapSelector = await page.evaluate(() => {
+                  if (document.querySelector('.gpf-continue-wrap a')) return '.gpf-continue-wrap a';
+                  return '[class*="continue-wrap"] a';
+                }).catch(() => '.gpf-continue-wrap a');
+                await page.click(wrapSelector);
+              } else {
+                const contSelector = await page.evaluate(() => {
+                  const selectors = ['.gpf-btn--continue', '.gpf-continue', 'button[class*="continue"]', 'a[class*="continue"]', '[data-action="continue"]'];
+                  for (const s of selectors) {
+                    if (document.querySelector(s)) return s;
+                  }
+                  return '.gpf-btn--continue';
+                }).catch(() => '.gpf-btn--continue');
+                await page.click(contSelector);
+              }
+            } catch (_) {
+              // Fallback: evaluate-based click
+              await page.evaluate(() => {
+                const btn = document.querySelector('.gpf-btn--continue, .gpf-continue, button[class*="continue"], a[class*="continue"], [data-action="continue"]');
+                if (btn) {
+                  btn.click();
+                  btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                  const a = btn.closest('a') || document.querySelector('.gpf-continue-wrap a, [class*="continue-wrap"] a');
+                  if (a) a.click();
+                }
+              }).catch(() => {});
+            }
+
+            // Wait for navigation or DOM transition to settle
+            await new Promise(r => setTimeout(r, 3000));
+
+            // If page didn't navigate, try direct link follow as last resort
+            const postClickUrl = page.url();
+            if (postClickUrl === preClickUrl) {
+              const linkHref = await page.evaluate(() => {
+                const a = document.querySelector('.gpf-continue-wrap a, [class*="continue-wrap"] a');
+                return a && a.href ? a.href : null;
+              }).catch(() => null);
+              if (linkHref && linkHref !== preClickUrl) {
+                log('CONTINUE click did not navigate, following link directly:', linkHref);
+                await page.goto(linkHref, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+              }
+            }
+            stuckIterations = 0;
           }
           await new Promise(r => setTimeout(r, 2000));
           continue;
+        }
+
+        // Timer is at 0 but no button visible — try force-triggering the step via REST API
+        if (state.timerValue === 0 && !state.isVerifyVisible && !state.isContVisible && !restApiFallbackAttempted) {
+          log('Timer at 0 but no button visible — trying REST API advance...');
+          const restResult = await page.evaluate(async () => {
+            try {
+              let cfg = window.gpfConfig || window.gpfBoot;
+              if (!cfg || !cfg.rest) {
+                // Try to find REST base from script tags or data attributes
+                const restEl = document.querySelector('[data-gpf-rest]');
+                if (restEl) {
+                  cfg = { rest: restEl.getAttribute('data-gpf-rest'), nonce: restEl.getAttribute('data-gpf-nonce') || '' };
+                }
+              }
+              if (!cfg || !cfg.rest) return { error: 'No REST config found' };
+
+              const res = await fetch(cfg.rest + 'advance', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-WP-Nonce': cfg.nonce || '' },
+                credentials: 'same-origin',
+                body: JSON.stringify({ imps: 0 })
+              });
+              return await res.json();
+            } catch (e) {
+              return { error: e.message };
+            }
+          }).catch(() => ({ error: 'evaluate failed' }));
+          log('REST API advance result during loop:', JSON.stringify(restResult));
+          if (restResult && restResult.url) {
+            await page.goto(restResult.url, { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {});
+            stuckIterations = 0;
+            continue;
+          }
+        }
+
+        // If stuck for too long (>20 iterations ≈ 30s), try REST API force advance
+        if (stuckIterations > 20 && state.hasGpfConfig && !restApiFallbackAttempted) {
+          restApiFallbackAttempted = true;
+          log('Stuck for too long, attempting early REST API force advance...');
+          const forceResult = await page.evaluate(async () => {
+            try {
+              let cfg = window.gpfConfig || window.gpfBoot;
+              if (!cfg || !cfg.rest) return { error: 'No REST config' };
+              // Try advancing through all remaining steps
+              for (let step = 0; step < 5; step++) {
+                const res = await fetch(cfg.rest + 'advance', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json', 'X-WP-Nonce': cfg.nonce || '' },
+                  credentials: 'same-origin',
+                  body: JSON.stringify({ imps: 0 })
+                });
+                const adv = await res.json();
+                if (adv && adv.url) return adv;
+              }
+              return { error: 'no redirect URL returned' };
+            } catch (e) {
+              return { error: e.message };
+            }
+          }).catch(() => ({ error: 'evaluate failed' }));
+          log('Force advance result:', JSON.stringify(forceResult));
+          if (forceResult && forceResult.url) {
+            await page.goto(forceResult.url, { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {});
+            stuckIterations = 0;
+            continue;
+          }
         }
       }
 
@@ -880,29 +1353,152 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     // Fallback: if still on article and DOM navigation didn't trigger, trigger advance directly in page
     if (!page.url().includes('gplinks.co') && !page.url().includes('gplinks.com')) {
       log('Phase 2 fallback: Triggering direct advance() in page context...');
-      await page.evaluate(async () => {
-        let cfg = window.gpfConfig;
-        const boot = window.gpfBoot;
-        if (!cfg || !cfg.nonce) {
-          const body = document.body;
-          const postId = (body.className.match(/postid-(\d+)/) || [])[1] || '196';
-          const r = await fetch(boot.rest + 'render?post=' + postId, {
-            headers: { 'X-Requested-With': 'gpf' },
-            credentials: 'same-origin'
-          });
-          cfg = (await r.json()).config;
+
+      // Strategy 1: Call the WordPress gplinks-flow REST API directly
+      const advanceResult = await page.evaluate(async () => {
+        try {
+          let cfg = window.gpfConfig;
+          const boot = window.gpfBoot || {};
+          const restBase = (cfg && cfg.rest) || (boot && boot.rest) || '';
+
+          if (!restBase) {
+            // Try to discover REST base from page metadata
+            const restEl = document.querySelector('[data-gpf-rest], [data-rest-url]');
+            if (restEl) {
+              const discoveredRest = restEl.getAttribute('data-gpf-rest') || restEl.getAttribute('data-rest-url');
+              if (discoveredRest) {
+                cfg = { rest: discoveredRest, nonce: restEl.getAttribute('data-gpf-nonce') || restEl.getAttribute('data-nonce') || '' };
+              }
+            }
+            if (!cfg || !cfg.rest) return { error: 'No REST base found (gpfConfig/gpfBoot/data-attr all missing)' };
+          }
+
+          if (!cfg || !cfg.nonce) {
+            const body = document.body;
+            const postId = (body.className.match(/postid-(\d+)/) || [])[1] ||
+                           (body.id && body.id.match(/post-(\d+)/) || [])?.[1];
+            if (!postId) return { error: 'No post ID found in body class' };
+            try {
+              const finalRest = (cfg && cfg.rest) || restBase;
+              const r = await fetch(finalRest + 'render?post=' + postId, {
+                headers: { 'X-Requested-With': 'gpf' },
+                credentials: 'same-origin'
+              });
+              const data = await r.json();
+              cfg = data.config || data;
+            } catch (e) {
+              return { error: 'render fetch failed: ' + e.message };
+            }
+          }
+
+          if (!cfg || !cfg.nonce || !cfg.rest) return { error: 'No valid nonce available' };
+
+          // Try advancing through up to 5 remaining steps (some publishers add extra steps)
+          for (let step = 0; step < 5; step++) {
+            try {
+              const res = await fetch(cfg.rest + 'advance', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-WP-Nonce': cfg.nonce },
+                credentials: 'same-origin',
+                body: JSON.stringify({ imps: 0 })
+              });
+              const adv = await res.json();
+              if (adv && adv.url) {
+                return { url: adv.url };
+              }
+            } catch (_) {}
+            // Small delay between advance calls
+            await new Promise(r => setTimeout(r, 500));
+          }
+          return { error: 'advance did not return a redirect URL' };
+        } catch (e) {
+          return { error: e.message };
         }
-        const res = await fetch(cfg.rest + 'advance', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-WP-Nonce': cfg.nonce },
-          credentials: 'same-origin',
-          body: JSON.stringify({ imps: 0 })
-        });
-        const adv = await res.json();
-        if (adv && adv.url) {
-          window.location.href = adv.url;
+      }).catch(() => ({ error: 'evaluate failed' }));
+
+      if (advanceResult && advanceResult.url) {
+        log('Fallback advance() returned URL:', advanceResult.url);
+        await page.goto(advanceResult.url, { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {});
+      } else {
+        log('Fallback advance() failed:', advanceResult ? advanceResult.error : 'null');
+
+        // Strategy 2: Scrape page for any gplinks redirect URL in links, scripts, or meta tags
+        const gplinksUrl = await page.evaluate(() => {
+          // Check anchor tags
+          const allLinks = Array.from(document.querySelectorAll('a[href]'));
+          for (const a of allLinks) {
+            if ((a.href.includes('gplinks.co') || a.href.includes('gplinks.com')) &&
+                (a.href.includes('?pid=') || a.href.includes('&vid='))) {
+              return a.href;
+            }
+          }
+          // Check inline scripts
+          const scripts = Array.from(document.querySelectorAll('script'));
+          for (const s of scripts) {
+            const text = s.textContent || '';
+            // Multiple patterns for gplinks return URLs
+            const patterns = [
+              /https?:\/\/gplinks\.co[^\s"'<>]+\?pid=[^\s"'<>]+/,
+              /https?:\/\/gplinks\.com[^\s"'<>]+\?pid=[^\s"'<>]+/,
+              /["']redirect["']\s*:\s*["'](https?:\/\/gplinks\.[^"']+)["']/,
+              /["']url["']\s*:\s*["'](https?:\/\/gplinks\.[^"']+)["']/,
+              /window\.location\s*=\s*["'](https?:\/\/gplinks\.[^"']+)["']/
+            ];
+            for (const p of patterns) {
+              const match = text.match(p);
+              if (match) return match[1] || match[0];
+            }
+          }
+          // Check meta refresh tags
+          const metaRefresh = document.querySelector('meta[http-equiv="refresh"]');
+          if (metaRefresh) {
+            const content = metaRefresh.getAttribute('content') || '';
+            const urlMatch = content.match(/url\s*=\s*(.+)/i);
+            if (urlMatch && (urlMatch[1].includes('gplinks.co') || urlMatch[1].includes('gplinks.com'))) {
+              return urlMatch[1].trim();
+            }
+          }
+          return null;
+        }).catch(() => null);
+
+        if (gplinksUrl) {
+          log('Fallback: Found gplinks URL in page DOM:', gplinksUrl);
+          await page.goto(gplinksUrl, { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {});
+        } else {
+          // Strategy 3: Reload the page to re-trigger gpf plugin and try one more time
+          log('Fallback: Reloading page to re-trigger gpf plugin...');
+          await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+          await new Promise(r => setTimeout(r, 5000));
+
+          // After reload, try REST API advance one more time
+          const reloadAdvance = await page.evaluate(async () => {
+            try {
+              const cfg = window.gpfConfig || window.gpfBoot;
+              if (!cfg || !cfg.rest || !cfg.nonce) return { error: 'No config after reload' };
+              for (let step = 0; step < 5; step++) {
+                const res = await fetch(cfg.rest + 'advance', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json', 'X-WP-Nonce': cfg.nonce },
+                  credentials: 'same-origin',
+                  body: JSON.stringify({ imps: 0 })
+                });
+                const adv = await res.json();
+                if (adv && adv.url) return adv;
+                await new Promise(r => setTimeout(r, 300));
+              }
+              return { error: 'Still no redirect after reload' };
+            } catch (e) {
+              return { error: e.message };
+            }
+          }).catch(() => ({ error: 'evaluate failed' }));
+
+          if (reloadAdvance && reloadAdvance.url) {
+            log('Post-reload advance succeeded:', reloadAdvance.url);
+            await page.goto(reloadAdvance.url, { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {});
+          }
         }
-      }).catch(() => {});
+      }
+
       await new Promise(r => setTimeout(r, 5000));
     }
 

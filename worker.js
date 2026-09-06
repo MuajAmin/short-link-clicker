@@ -474,13 +474,14 @@ async function runWorker() {
         let expandContext = {};
 
         try {
-          // Call expandLink to resolve the link with a hard 160s timeout
-          const CLICK_TIMEOUT_MS = 160000;
+          // Call expandLink to resolve the link with a hard 270s timeout
+          // Budget: Phase1(~30s) + Phase2(~150s) + Phase3(~60s) + margin
+          const CLICK_TIMEOUT_MS = 270000;
 
           const attemptExpand = async () => {
             let timeoutHandle;
             const timeoutPromise = new Promise((_, reject) => {
-              timeoutHandle = setTimeout(() => reject(new Error('Click resolution timed out after 160s')), CLICK_TIMEOUT_MS);
+              timeoutHandle = setTimeout(() => reject(new Error('Click resolution timed out after 270s')), CLICK_TIMEOUT_MS);
             });
             return await Promise.race([
               expandLink(currentLink, { debug: true, fullResult: true, context: expandContext }),
