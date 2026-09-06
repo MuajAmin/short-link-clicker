@@ -42,6 +42,8 @@ function extractToken(url) {
   } catch (_) {
     return '';
   }
+}
+
 const bdPool = require('./brightDataPool');
 
 /**
