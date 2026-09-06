@@ -26,13 +26,17 @@ const https = require('https');
 const { execSync } = require('child_process');
 const { expandGplinks } = require('./expandGplinks');
 const { expandDroplink, isDroplink } = require('./expandDroplink');
+const { expandShrinkme, isShrinkme } = require('./expandShrinkme');
 
 /**
- * Expand shortlinks using the appropriate provider engine (GPLinks or Droplink)
+ * Expand shortlinks using the appropriate provider engine (GPLinks, Droplink, or ShrinkMe)
  */
 async function expandLink(url, options = {}) {
   if (isDroplink(url)) {
     return await expandDroplink(url, options);
+  }
+  if (isShrinkme(url)) {
+    return await expandShrinkme(url, options);
   }
   return await expandGplinks(url, options);
 }
@@ -589,7 +593,9 @@ async function runSlot(slotId) {
           firstErr.message.includes('Timed out waiting for destination link') ||
           firstErr.message.includes('timed out') ||
           firstErr.message.includes('Turnstile solver failed') ||
-          firstErr.message.includes('Publisher flow did not redirect')
+          firstErr.message.includes('Publisher flow did not redirect') ||
+          firstErr.message.includes('Cloudflare challenge page') ||
+          firstErr.message.includes('challenge-platform')
         );
         if (isRetryable && isRunning && !isPaused) {
           logWarning(`[Slot #${slotId}] Attempt failed on ${currentLink} (${firstErr.message}). Retrying once with fresh session in 5s...`);
