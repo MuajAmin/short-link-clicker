@@ -1,11 +1,51 @@
 # Add your shortlinks below, one per line
 # Lines starting with # are comments and will be skipped
-https://gplinks.co/B1C15
-https://gplinks.co/sHy1lCU
-https://gplinks.co/GKfz3ncd
-https://gplinks.co/R5OBeRQ
-https://gplinks.co/QyPXupd0
-https://gplinks.co/Kd7WXVjS
+
+# ==========================================
+# GPLinks
+# ==========================================
+https://gplinks.co/F7xS
+https://gplinks.co/43xJo
+https://gplinks.co/xtwgS
+https://gplinks.co/jd9Xf7M
+
+# ==========================================
+# Droplink
+# ==========================================
+https://droplink.co/Jj2Ns
+https://droplink.co/hlvciI
+https://droplink.co/x8a9YYA
+https://droplink.co/x4Crcm
+https://droplink.co/mxOA
+https://droplink.co/2kOj42
+https://droplink.co/8VxStr
+https://droplink.co/ELo1r
+https://droplink.co/9y9eC
 https://droplink.co/D7zup
+
+# ==========================================
+# ShrinkMe
+# ==========================================
+https://shrinkme.click/2uVeH
+https://shrinkme.click/acvVy
+https://shrinkme.click/y95vW
+https://shrinkme.click/Rd04u2PX
+https://shrinkme.click/UH42C
+https://shrinkme.click/mmF2Bru
 https://shrinkme.click/MB2H8
+https://shrinkme.click/vlMVUQbd
+
+# ==========================================
+# ouo.io / ouo.press
+# ==========================================
 https://ouo.io/A0eb4O
+
+# ==========================================
+# Previous GPLinks
+# ==========================================
+# https://gplinks.co/B1C15
+# https://gplinks.co/sHy1lCU
+# https://gplinks.co/GKfz3ncd
+# https://gplinks.co/R5OBeRQ
+# https://gplinks.co/QyPXupd0
+# https://gplinks.co/Kd7WXVjS
