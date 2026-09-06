@@ -350,13 +350,37 @@ ${topCountries || '  No data yet'}
       ? ((s.successes / s.totalAttempts) * 100).toFixed(1)
       : '0.0';
 
+    let slotsSection = '';
+    if (s.slots && s.slots.length > 0) {
+      slotsSection = `\n┌────── <b>Worker Slots (${s.slots.length}x)</b> ──────┐\n` + s.slots.map(slot => {
+        let slotStateDesc = slot.state;
+        let slotEmoji = '🟢';
+        if (slot.state === 'SLEEPING' && slot.delayStartedAt) {
+          const elapsed = Math.floor((Date.now() - slot.delayStartedAt) / 1000);
+          const rem = Math.max(0, slot.delaySeconds - elapsed);
+          slotStateDesc = `Delay: ${rem}s left`;
+          slotEmoji = '💤';
+        } else if (slot.state === 'RESOLVING') {
+          slotEmoji = '⚡';
+          slotStateDesc = 'Resolving';
+        } else if (slot.state === 'PAUSED') {
+          slotEmoji = '⏸️';
+          slotStateDesc = 'Paused';
+        } else if (slot.state === 'IDLE') {
+          slotEmoji = '⚪';
+          slotStateDesc = 'Idle';
+        }
+        const shortLink = slot.link ? (slot.link.length > 30 ? slot.link.slice(0, 27) + '...' : slot.link) : 'None';
+        return `│ <b>Slot #${slot.id}</b>: ${slotEmoji} ${slotStateDesc}\n│   └ <code>${shortLink}</code>`;
+      }).join('\n') + '\n└──────────────────────────────┘\n';
+    }
+
     return `\
 ╔══════════════════════════════════════╗
 ║        🟢 <b>LIVE STATUS</b>                ║
 ╚══════════════════════════════════════╝
-
-${stateEmoji} <b>State:</b> ${stateDesc}
-📌 <b>Current Link:</b> ${currentLink}
+${slotsSection}
+${stateEmoji} <b>Overall State:</b> ${stateDesc}
 🔄 <b>Cycle:</b> #${s.currentStatus.cycle || 1}
 📎 <b>Progress:</b> Link ${s.currentStatus.linkIndex || 0} of ${s.currentStatus.totalLinks || 0}
 
@@ -858,11 +882,13 @@ ${statusIcon} <b>Status:</b> ${statusText}
 
         case 'worker_skip':
           if (this.workerControls && this.workerControls.interruptSleep) {
-            if (this.stats && this.stats.currentStatus.state === 'SLEEPING') {
+            const anySleeping = (this.stats && this.stats.slots && this.stats.slots.some(sl => sl.state === 'SLEEPING')) ||
+                                (this.stats && this.stats.currentStatus && this.stats.currentStatus.state === 'SLEEPING');
+            if (anySleeping) {
               this.workerControls.interruptSleep();
               await this.answerCallback(callbackQuery.id, '⏩ Delay skipped!', true);
             } else {
-              await this.answerCallback(callbackQuery.id, 'ℹ️ Not in delay state', true);
+              await this.answerCallback(callbackQuery.id, 'ℹ️ No slots currently in delay', true);
             }
           } else {
             await this.answerCallback(callbackQuery.id, '❌ Worker control not available', true);
@@ -1078,11 +1104,13 @@ ${statusIcon} <b>Status:</b> ${statusText}
 
       case '/skip':
         if (this.workerControls && this.workerControls.interruptSleep) {
-          if (this.stats && this.stats.currentStatus.state === 'SLEEPING') {
+          const anySleeping = (this.stats && this.stats.slots && this.stats.slots.some(sl => sl.state === 'SLEEPING')) ||
+                              (this.stats && this.stats.currentStatus && this.stats.currentStatus.state === 'SLEEPING');
+          if (anySleeping) {
             this.workerControls.interruptSleep();
-            await this.sendMessage('⏩ <b>Delay skipped!</b> Starting next click immediately...');
+            await this.sendMessage('⏩ <b>Delay skipped!</b> Awaking sleeping slots immediately...');
           } else {
-            await this.sendMessage('ℹ️ Worker is not in delay state currently.');
+            await this.sendMessage('ℹ️ No worker slots currently in delay.');
           }
         }
         break;
@@ -1326,6 +1354,7 @@ ${statusIcon} <b>Status:</b> ${statusText}
 
 📂 <b>Target File:</b> <code>links.txt</code>
 🔗 <b>Active Links:</b> ${this.readLinks().length}
+⚙️ <b>Concurrency:</b> ${config.concurrency || 1} parallel slots
 🌐 <b>Browser:</b> <code>${config.browserMode || 'scraping_browser'}</code>
 🌍 <b>Countries:</b> ${countriesPreview}${moreCount}
 ⏳ <b>Delay:</b> ${config.minDelay || 60}s — ${config.maxDelay || 180}s
@@ -1338,7 +1367,7 @@ ${statusIcon} <b>Status:</b> ${statusText}
   sendClickSuccess(data) {
     const {
       attempt, link, destination, durationMs,
-      proxyInfo, cycle, linkIndex, totalLinks, nextDelaySec
+      proxyInfo, cycle, linkIndex, totalLinks, nextDelaySec, slotId
     } = data;
 
     const s = this.stats;
@@ -1347,9 +1376,10 @@ ${statusIcon} <b>Status:</b> ${statusText}
     const ip = proxyInfo.ip && proxyInfo.ip !== 'Pending...' ? proxyInfo.ip : 'Auto';
     const rate = s && s.totalAttempts > 0
       ? ((s.successes / s.totalAttempts) * 100).toFixed(1) : '100.0';
+    const slotTag = slotId ? ` <i>[Slot #${slotId}]</i>` : '';
 
     this.sendMessageWithKeyboard(
-`✅ <b>Click #${attempt} SUCCESS</b>
+`✅ <b>Click #${attempt} SUCCESS</b>${slotTag}
 
 🔗 <code>${link}</code>
 ➡️ ${destination}
@@ -1373,7 +1403,7 @@ ${statusIcon} <b>Status:</b> ${statusText}
   sendClickFailure(data) {
     const {
       attempt, link, error, durationMs,
-      proxyInfo, cycle, linkIndex, totalLinks, nextDelaySec
+      proxyInfo, cycle, linkIndex, totalLinks, nextDelaySec, slotId
     } = data;
 
     const s = this.stats;
@@ -1382,9 +1412,10 @@ ${statusIcon} <b>Status:</b> ${statusText}
     const cleanError = (error || 'Unknown error').replace(/</g, '&lt;').replace(/>/g, '&gt;').substring(0, 150);
     const rate = s && s.totalAttempts > 0
       ? ((s.successes / s.totalAttempts) * 100).toFixed(1) : '0.0';
+    const slotTag = slotId ? ` <i>[Slot #${slotId}]</i>` : '';
 
     this.sendMessageWithKeyboard(
-`❌ <b>Click #${attempt} FAILED</b>
+`❌ <b>Click #${attempt} FAILED</b>${slotTag}
 
 🔗 <code>${link}</code>
 ⚠️ <code>${cleanError}</code>

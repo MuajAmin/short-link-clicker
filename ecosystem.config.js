@@ -3,7 +3,7 @@ module.exports = {
     {
       name: 'autoclicker',
       script: 'worker.js',
-      max_memory_restart: '800M',
+      max_memory_restart: '1500M',
       restart_delay: 10000,
       autorestart: true,
       max_restarts: 9999,

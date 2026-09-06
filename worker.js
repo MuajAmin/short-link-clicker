@@ -67,6 +67,9 @@ const EARNINGS_LOG = path.join(__dirname, 'earnings.log');
 const MIN_DELAY_SEC = parseInt(process.env.MIN_DELAY || '60', 10);
 const MAX_DELAY_SEC = parseInt(process.env.MAX_DELAY || '180', 10);
 
+// Parallel concurrency setting (default: 2, range: 1-5)
+const CONCURRENCY = Math.max(1, Math.min(5, parseInt(process.env.CONCURRENCY || '2', 10)));
+
 // Intervals for summaries and cleanup
 const STATS_INTERVAL = 10;   // Print stats every 10 clicks
 const CLEANUP_INTERVAL = 15; // Kill orphaned chromium processes every 15 clicks
@@ -104,6 +107,17 @@ const stats = {
   countryStats: {},
   durations: [],
   lastClick: null,
+  concurrency: CONCURRENCY,
+  slots: Array.from({ length: CONCURRENCY }, (_, i) => ({
+    id: i + 1,
+    state: 'STARTING',
+    link: '',
+    cycle: 1,
+    linkIndex: 0,
+    totalLinks: 0,
+    delaySeconds: 0,
+    delayStartedAt: null
+  })),
   currentStatus: {
     state: 'STARTING',
     link: '',
@@ -117,8 +131,9 @@ const stats = {
 
 let isRunning = true;
 let isShuttingDown = false;
-let currentSleepTimer = null;
-let currentSleepResolve = null;
+let isPaused = false;
+let activeResolvingCount = 0;
+const slotSleepResolvers = new Map();
 
 // ==========================================
 // HELPER FUNCTIONS: LOGGING & FORMATTING
@@ -230,6 +245,7 @@ function printStatsSummary(isFinal = false) {
   console.log(header);
   console.log(`${colors.cyan}╠${'═'.repeat(boxWidth)}╣${colors.reset}`);
   console.log(makeBoxLine('Uptime', uptime, colors.white));
+  console.log(makeBoxLine('Concurrency', `${CONCURRENCY} parallel slots`, colors.magenta));
   console.log(makeBoxLine('Total Attempts', String(stats.totalAttempts), colors.white));
   console.log(makeBoxLine('Successes', `${stats.successes} (${stats.totalAttempts > 0 ? ((stats.successes / stats.totalAttempts) * 100).toFixed(1) : 0}%)`, colors.green));
   console.log(makeBoxLine('Failures', `${stats.failures} (${stats.totalAttempts > 0 ? ((stats.failures / stats.totalAttempts) * 100).toFixed(1) : 0}%)`, colors.red));
@@ -296,11 +312,17 @@ function logResult(entry) {
 // ==========================================
 
 /**
- * Kills orphaned chromium processes to avoid memory leaks
+ * Kills orphaned chromium processes to avoid memory leaks.
+ * In concurrent mode, skips global kill if other slots are actively resolving.
+ * @param {boolean} [force=false]
  */
-function killOrphanChromium() {
+function killOrphanChromium(force = false) {
+  if (!force && activeResolvingCount > 0) {
+    // Another worker slot is currently resolving in browser, skip global pkill to avoid crashing it
+    return;
+  }
   try {
-    logCleanup(`Running periodic memory cleanup (at click #${stats.totalAttempts})...`);
+    logCleanup(`Running memory cleanup (active browsers: ${activeResolvingCount})...`);
     execSync('pkill -9 -x chrome 2>/dev/null || true; pkill -9 -x chromium 2>/dev/null || true; pkill -9 -x chromium-browse 2>/dev/null || true', { stdio: 'ignore' });
     logCleanup('Orphaned Chromium processes successfully terminated.');
   } catch (err) {
@@ -325,36 +347,43 @@ function getRandomDelaySeconds(min = MIN_DELAY_SEC, max = MAX_DELAY_SEC) {
 }
 
 /**
- * Interruptible sleep that immediately resolves if shutdown is triggered
+ * Slot-specific interruptible sleep
+ * @param {number|string} slotId
  * @param {number} ms
  * @returns {Promise<void>}
  */
-function interruptibleSleep(ms) {
+function slotSleep(slotId, ms) {
   return new Promise((resolve) => {
-    if (!isRunning) {
-      return resolve();
-    }
-    currentSleepResolve = resolve;
-    currentSleepTimer = setTimeout(() => {
-      currentSleepTimer = null;
-      currentSleepResolve = null;
+    if (!isRunning) return resolve();
+    const timer = setTimeout(() => {
+      slotSleepResolvers.delete(slotId);
       resolve();
     }, ms);
+    slotSleepResolvers.set(slotId, () => {
+      clearTimeout(timer);
+      slotSleepResolvers.delete(slotId);
+      resolve();
+    });
   });
 }
 
 /**
- * Wakes any sleeping promise immediately
+ * Interruptible sleep (backward compatible, uses 'global' slot key)
+ * @param {number} ms
+ * @returns {Promise<void>}
+ */
+function interruptibleSleep(ms) {
+  return slotSleep('global', ms);
+}
+
+/**
+ * Wakes all sleeping worker slots immediately
  */
 function interruptSleep() {
-  if (currentSleepTimer) {
-    clearTimeout(currentSleepTimer);
-    currentSleepTimer = null;
+  for (const resolver of slotSleepResolvers.values()) {
+    try { resolver(); } catch (_) {}
   }
-  if (currentSleepResolve) {
-    currentSleepResolve();
-    currentSleepResolve = null;
-  }
+  slotSleepResolvers.clear();
 }
 
 // ==========================================
@@ -396,32 +425,269 @@ process.on('SIGINT', () => handleShutdown('SIGINT'));
 process.on('SIGTERM', () => handleShutdown('SIGTERM'));
 
 // ==========================================
-// MAIN WORKER LOOP
+// MAIN WORKER LOOP & MULTI-SLOT RUNNER
 // ==========================================
 
+let globalLinkIndex = 0;
+let currentCycle = 1;
+
 /**
- * Main 24/7 worker loop
+ * Thread-safe atomic link distributor for worker slots
+ * @returns {{ link: string, cycle: number, linkIndex: number, totalLinks: number } | null}
+ */
+function getNextLink() {
+  const links = readLinks(LINKS_FILE);
+  if (links.length === 0) {
+    return null;
+  }
+  if (globalLinkIndex >= links.length) {
+    globalLinkIndex = 0;
+    currentCycle++;
+  }
+  const link = links[globalLinkIndex];
+  const item = {
+    link,
+    cycle: currentCycle,
+    linkIndex: globalLinkIndex + 1,
+    totalLinks: links.length
+  };
+  globalLinkIndex++;
+  return item;
+}
+
+/**
+ * Independent runner for an individual worker slot
+ * @param {number} slotId
+ */
+async function runSlot(slotId) {
+  const slot = stats.slots[slotId - 1];
+  logInfo(`[Slot #${slotId}] Worker slot initialized and ready.`);
+
+  while (isRunning) {
+    if (isPaused) {
+      slot.state = 'PAUSED';
+      await slotSleep(slotId, 3000);
+      continue;
+    }
+
+    const item = getNextLink();
+    if (!item) {
+      slot.state = 'NO_LINKS';
+      slot.link = '';
+      logWarning(`[Slot #${slotId}] No active links in ${LINKS_FILE}. Retrying in 20s...`);
+      await slotSleep(slotId, 20 * 1000);
+      continue;
+    }
+
+    const currentLink = item.link;
+    const clickStartTime = Date.now();
+
+    slot.state = 'RESOLVING';
+    slot.link = currentLink;
+    slot.cycle = item.cycle;
+    slot.linkIndex = item.linkIndex;
+    slot.totalLinks = item.totalLinks;
+
+    // Synchronize global status view for dashboard
+    stats.currentStatus.state = 'ACTIVE';
+    stats.currentStatus.link = currentLink;
+    stats.currentStatus.cycle = item.cycle;
+    stats.currentStatus.linkIndex = item.linkIndex;
+    stats.currentStatus.totalLinks = item.totalLinks;
+
+    activeResolvingCount++;
+    logInfo(`[Slot #${slotId}] Processing link [${item.linkIndex}/${item.totalLinks}]: ${colors.bold}${currentLink}${colors.reset}`);
+
+    let isSuccess = false;
+    let finalResult = '';
+    let durationMs = 0;
+    let expandContext = {};
+
+    try {
+      const CLICK_TIMEOUT_MS = 270000;
+
+      const attemptExpand = async () => {
+        let timeoutHandle;
+        const timeoutPromise = new Promise((_, reject) => {
+          timeoutHandle = setTimeout(() => reject(new Error('Click resolution timed out after 270s')), CLICK_TIMEOUT_MS);
+        });
+        return await Promise.race([
+          expandLink(currentLink, { debug: true, fullResult: true, context: expandContext }),
+          timeoutPromise
+        ]).finally(() => {
+          clearTimeout(timeoutHandle);
+        });
+      };
+
+      let expandOutput;
+      try {
+        expandOutput = await attemptExpand();
+      } catch (firstErr) {
+        const isRetryable = firstErr.message && (
+          firstErr.message.includes('IP address changed') ||
+          firstErr.message.includes('Timed out waiting for destination link') ||
+          firstErr.message.includes('timed out') ||
+          firstErr.message.includes('Turnstile solver failed') ||
+          firstErr.message.includes('Publisher flow did not redirect')
+        );
+        if (isRetryable && isRunning && !isPaused) {
+          logWarning(`[Slot #${slotId}] Attempt failed on ${currentLink} (${firstErr.message}). Retrying once with fresh session in 5s...`);
+          await slotSleep(slotId, 5000);
+          expandContext = {};
+          expandOutput = await attemptExpand();
+        } else {
+          throw firstErr;
+        }
+      }
+
+      let finalUrl = '';
+      if (expandOutput && typeof expandOutput === 'object') {
+        finalUrl = expandOutput.destinationUrl || expandOutput.url || '';
+        if (expandOutput.proxyDetails) {
+          expandContext.proxyDetails = expandOutput.proxyDetails;
+        }
+      } else if (typeof expandOutput === 'string') {
+        finalUrl = expandOutput;
+      }
+
+      if (typeof finalUrl === 'string' && finalUrl.trim().length > 0) {
+        isSuccess = true;
+        finalResult = finalUrl.trim();
+      } else {
+        throw new Error('Link expansion returned an empty response');
+      }
+    } catch (err) {
+      isSuccess = false;
+      finalResult = err && err.message ? err.message.replace(/^Error:\s*/, '') : String(err);
+    } finally {
+      activeResolvingCount = Math.max(0, activeResolvingCount - 1);
+    }
+
+    durationMs = Date.now() - clickStartTime;
+
+    // Log result to earnings.log as JSON line
+    const logEntry = {
+      timestamp: new Date().toISOString(),
+      link: currentLink,
+      result: finalResult,
+      success: isSuccess,
+      duration_ms: durationMs,
+      slot_id: slotId
+    };
+    logResult(logEntry);
+
+    // Atomically update counters and metrics
+    stats.totalAttempts += 1;
+    stats.durations.push(durationMs);
+    if (stats.durations.length > 50) stats.durations.shift();
+
+    const proxyInfo = expandContext.proxyDetails || {};
+    const countryCode = (proxyInfo.countryCode || proxyInfo.country || 'UNKNOWN').toUpperCase();
+    if (countryCode && countryCode !== 'UNKNOWN' && countryCode !== 'ANY') {
+      stats.countryStats[countryCode] = (stats.countryStats[countryCode] || 0) + 1;
+    }
+
+    stats.lastClick = {
+      attempt: stats.totalAttempts,
+      slotId,
+      success: isSuccess,
+      link: currentLink,
+      result: finalResult,
+      country: countryCode,
+      ip: proxyInfo.ip || 'Unknown',
+      isp: proxyInfo.isp || 'Bright Data ISP',
+      durationMs,
+      timestamp: Date.now()
+    };
+
+    const nextDelaySec = isRunning ? getRandomDelaySeconds(MIN_DELAY_SEC, MAX_DELAY_SEC) : 0;
+
+    if (isSuccess) {
+      stats.successes += 1;
+      logSuccess(`[Slot #${slotId}] [#${stats.totalAttempts}] ${currentLink} -> ${colors.bold}${finalResult}${colors.reset} (${(durationMs / 1000).toFixed(1)}s)`);
+      tgBot.sendClickSuccess({
+        attempt: stats.totalAttempts,
+        slotId,
+        link: currentLink,
+        destination: finalResult,
+        durationMs,
+        proxyInfo,
+        cycle: item.cycle,
+        linkIndex: item.linkIndex,
+        totalLinks: item.totalLinks,
+        nextDelaySec
+      });
+    } else {
+      stats.failures += 1;
+      logFailure(`[Slot #${slotId}] [#${stats.totalAttempts}] ${currentLink} failed: ${finalResult} (${(durationMs / 1000).toFixed(1)}s)`);
+      tgBot.sendClickFailure({
+        attempt: stats.totalAttempts,
+        slotId,
+        link: currentLink,
+        error: finalResult,
+        durationMs,
+        proxyInfo,
+        cycle: item.cycle,
+        linkIndex: item.linkIndex,
+        totalLinks: item.totalLinks,
+        nextDelaySec
+      });
+    }
+
+    // Print stats summary every STATS_INTERVAL clicks
+    if (stats.totalAttempts % STATS_INTERVAL === 0) {
+      printStatsSummary(false);
+      tgBot.sendStatsSummary();
+    }
+
+    // Safe memory cleanup if no other slot is actively resolving
+    killOrphanChromium(false);
+
+    // Sleep delay for this specific slot
+    if (isRunning && nextDelaySec > 0) {
+      slot.state = 'SLEEPING';
+      slot.delaySeconds = nextDelaySec;
+      slot.delayStartedAt = Date.now();
+      const minutes = (nextDelaySec / 60).toFixed(1);
+      logWait(`[Slot #${slotId}] Sleeping ${colors.bold}${nextDelaySec}s${colors.reset} (${minutes}m) before next click...`);
+      await slotSleep(slotId, nextDelaySec * 1000);
+    }
+  }
+}
+
+/**
+ * Main 24/7 worker orchestrator
  */
 async function runWorker() {
   console.log(`${colors.cyan}${colors.bold}`);
   console.log('╔══════════════════════════════════════════════════════════╗');
-  console.log('║         SHORTLINK AUTO-CLICKER 24/7 WORKER               ║');
+  console.log('║    SHORTLINK AUTO-CLICKER 24/7 PARALLEL WORKER POOL      ║');
   console.log('╚══════════════════════════════════════════════════════════╝');
   console.log(`${colors.reset}`);
-  logInfo(`Target Links File: ${LINKS_FILE}`);
-  logInfo(`Earnings Log:      ${EARNINGS_LOG}`);
+  logInfo(`Target Links File:  ${LINKS_FILE}`);
+  logInfo(`Earnings Log:       ${EARNINGS_LOG}`);
+  logInfo(`Parallel Slots:     ${CONCURRENCY} workers`);
   logInfo(`Random Delay Range: ${MIN_DELAY_SEC}s - ${MAX_DELAY_SEC}s`);
-  logInfo('Starting main loop. Press Ctrl+C to stop gracefully.\n');
+  logInfo('Starting worker pool. Press Ctrl+C to stop gracefully.\n');
 
   // Connect tgBot to worker stats and controls
   tgBot.setStats(stats);
   tgBot.setWorkerControls({
     interruptSleep,
-    pause: () => { stats.currentStatus.state = 'PAUSED'; },
-    resume: () => { stats.currentStatus.state = 'ACTIVE'; interruptSleep(); }
+    pause: () => {
+      isPaused = true;
+      stats.currentStatus.state = 'PAUSED';
+      stats.slots.forEach(s => s.state = 'PAUSED');
+    },
+    resume: () => {
+      isPaused = false;
+      stats.currentStatus.state = 'ACTIVE';
+      stats.slots.forEach(s => s.state = 'IDLE');
+      interruptSleep();
+    }
   });
 
-  // Start enhanced Telegram bot with inline keyboards
+  // Start Telegram bot with inline keyboards
   tgBot.startPolling().catch(err => {
     logWarning(`Telegram bot failed to start: ${err.message}`);
   });
@@ -432,210 +698,27 @@ async function runWorker() {
     .filter(Boolean);
 
   tgBot.sendStartupNotification({
+    concurrency: CONCURRENCY,
     countries: availableCountries,
     browserMode: process.env.BROWSER_MODE || 'scraping_browser',
     minDelay: MIN_DELAY_SEC,
     maxDelay: MAX_DELAY_SEC
   });
 
-  let cycle = 1;
-
-  while (isRunning) {
-    try {
-      const links = readLinks(LINKS_FILE);
-
-      if (links.length === 0) {
-        logWarning(`No valid links found in ${LINKS_FILE}. Waiting 30 seconds before re-checking...`);
-        stats.currentStatus.state = 'NO_LINKS';
-        await interruptibleSleep(30 * 1000);
-        continue;
+  // Launch all concurrent worker slots with staggered start times (7 seconds apart)
+  const slotPromises = [];
+  for (let slotId = 1; slotId <= CONCURRENCY; slotId++) {
+    const staggerDelay = (slotId - 1) * 7000;
+    slotPromises.push((async () => {
+      if (staggerDelay > 0) {
+        logInfo(`[Slot #${slotId}] Staggering start by ${(staggerDelay / 1000)}s...`);
+        await slotSleep(slotId, staggerDelay);
       }
-
-      logInfo(`${colors.bold}Cycle #${cycle}${colors.reset} - Found ${links.length} active link(s) to process.`);
-
-      for (let i = 0; i < links.length; i++) {
-        if (!isRunning) break;
-
-        const currentLink = links[i];
-        const linkIndex = i + 1;
-        const clickStartTime = Date.now();
-
-        stats.currentStatus.state = 'RESOLVING';
-        stats.currentStatus.link = currentLink;
-        stats.currentStatus.cycle = cycle;
-        stats.currentStatus.linkIndex = linkIndex;
-        stats.currentStatus.totalLinks = links.length;
-
-        logInfo(`Processing link [${linkIndex}/${links.length}]: ${colors.bold}${currentLink}${colors.reset}`);
-
-        let isSuccess = false;
-        let finalResult = '';
-        let durationMs = 0;
-        let expandContext = {};
-
-        try {
-          // Call expandLink to resolve the link with a hard 270s timeout
-          // Budget: Phase1(~30s) + Phase2(~150s) + Phase3(~60s) + margin
-          const CLICK_TIMEOUT_MS = 270000;
-
-          const attemptExpand = async () => {
-            let timeoutHandle;
-            const timeoutPromise = new Promise((_, reject) => {
-              timeoutHandle = setTimeout(() => reject(new Error('Click resolution timed out after 270s')), CLICK_TIMEOUT_MS);
-            });
-            return await Promise.race([
-              expandLink(currentLink, { debug: true, fullResult: true, context: expandContext }),
-              timeoutPromise
-            ]).finally(() => {
-              clearTimeout(timeoutHandle);
-              // Ensure any residual chromium processes are cleared after this click
-              setTimeout(killOrphanChromium, 1500);
-            });
-          };
-
-          let expandOutput;
-          try {
-            expandOutput = await attemptExpand();
-          } catch (firstErr) {
-            // Auto-retry once on "IP address changed", Turnstile failed, or timeout errors with a fresh session
-            const isRetryable = firstErr.message && (
-              firstErr.message.includes('IP address changed') ||
-              firstErr.message.includes('Timed out waiting for destination link') ||
-              firstErr.message.includes('timed out') ||
-              firstErr.message.includes('Turnstile solver failed') ||
-              firstErr.message.includes('Publisher flow did not redirect')
-            );
-            if (isRetryable) {
-              logWarning(`Attempt failed on ${currentLink} (${firstErr.message}). Auto-retrying once with a fresh session in 5s...`);
-              killOrphanChromium();
-              await new Promise(r => setTimeout(r, 5000));
-              expandContext = {};
-              expandOutput = await attemptExpand();
-            } else {
-              throw firstErr;
-            }
-          }
-
-          let finalUrl = '';
-          if (expandOutput && typeof expandOutput === 'object') {
-            finalUrl = expandOutput.destinationUrl || expandOutput.url || '';
-            if (expandOutput.proxyDetails) {
-              expandContext.proxyDetails = expandOutput.proxyDetails;
-            }
-          } else if (typeof expandOutput === 'string') {
-            finalUrl = expandOutput;
-          }
-
-          if (typeof finalUrl === 'string' && finalUrl.trim().length > 0) {
-            isSuccess = true;
-            finalResult = finalUrl.trim();
-          } else {
-            throw new Error('Link expansion returned an empty response');
-          }
-        } catch (err) {
-          isSuccess = false;
-          finalResult = err && err.message ? err.message.replace(/^Error:\s*/, '') : String(err);
-        }
-
-        durationMs = Date.now() - clickStartTime;
-
-        // Log result to earnings.log as JSON line
-        const logEntry = {
-          timestamp: new Date().toISOString(),
-          link: currentLink,
-          result: finalResult,
-          success: isSuccess,
-          duration_ms: durationMs
-        };
-        logResult(logEntry);
-
-        // Update counters and metrics
-        stats.totalAttempts += 1;
-        stats.durations.push(durationMs);
-        if (stats.durations.length > 50) stats.durations.shift();
-
-        const proxyInfo = expandContext.proxyDetails || {};
-        const countryCode = (proxyInfo.countryCode || proxyInfo.country || 'UNKNOWN').toUpperCase();
-        if (countryCode && countryCode !== 'UNKNOWN' && countryCode !== 'ANY') {
-          stats.countryStats[countryCode] = (stats.countryStats[countryCode] || 0) + 1;
-        }
-
-        stats.lastClick = {
-          attempt: stats.totalAttempts,
-          success: isSuccess,
-          link: currentLink,
-          result: finalResult,
-          country: countryCode,
-          ip: proxyInfo.ip || 'Unknown',
-          isp: proxyInfo.isp || 'Bright Data ISP',
-          durationMs,
-          timestamp: Date.now()
-        };
-
-        // Determine next delay early so it appears in the click notification
-        const nextDelaySec = isRunning ? getRandomDelaySeconds(MIN_DELAY_SEC, MAX_DELAY_SEC) : 0;
-
-        if (isSuccess) {
-          stats.successes += 1;
-          logSuccess(`[#${stats.totalAttempts}] ${currentLink} -> ${colors.bold}${finalResult}${colors.reset} (${(durationMs / 1000).toFixed(1)}s)`);
-          tgBot.sendClickSuccess({
-            attempt: stats.totalAttempts,
-            link: currentLink,
-            destination: finalResult,
-            durationMs,
-            proxyInfo,
-            cycle,
-            linkIndex,
-            totalLinks: links.length,
-            nextDelaySec
-          });
-        } else {
-          stats.failures += 1;
-          logFailure(`[#${stats.totalAttempts}] ${currentLink} failed: ${finalResult} (${(durationMs / 1000).toFixed(1)}s)`);
-          tgBot.sendClickFailure({
-            attempt: stats.totalAttempts,
-            link: currentLink,
-            error: finalResult,
-            durationMs,
-            proxyInfo,
-            cycle,
-            linkIndex,
-            totalLinks: links.length,
-            nextDelaySec
-          });
-        }
-
-        // Print stats summary every 10 clicks
-        if (stats.totalAttempts % STATS_INTERVAL === 0) {
-          printStatsSummary(false);
-          tgBot.sendStatsSummary();
-        }
-
-        // Clean up orphaned processes after every click to guarantee clean state
-        killOrphanChromium();
-
-        // Add random delay between clicks (60-180s) to avoid IP bans
-        if (isRunning && nextDelaySec > 0) {
-          stats.currentStatus.state = 'SLEEPING';
-          stats.currentStatus.delaySeconds = nextDelaySec;
-          stats.currentStatus.delayStartedAt = Date.now();
-          const minutes = (nextDelaySec / 60).toFixed(1);
-          logWait(`Sleeping ${colors.bold}${nextDelaySec}s${colors.reset} (${minutes}m) before next click...`);
-          await interruptibleSleep(nextDelaySec * 1000);
-        }
-      }
-
-      cycle += 1;
-    } catch (cycleError) {
-      // Outer safety catch: never crash
-      const msg = cycleError instanceof Error ? cycleError.stack || cycleError.message : String(cycleError);
-      logFailure(`Unexpected error in cycle #${cycle}: ${msg}`);
-      if (isRunning) {
-        logWait('Waiting 10 seconds before resuming cycle...');
-        await interruptibleSleep(10 * 1000);
-      }
-    }
+      await runSlot(slotId);
+    })());
   }
+
+  await Promise.all(slotPromises);
 }
 
 // Start worker execution
