@@ -230,37 +230,44 @@ class TelegramBot {
     const totalClicks = s ? s.totalAttempts : 0;
     const successClicks = s ? s.successes : 0;
     const rate = totalClicks > 0 ? ((successClicks / totalClicks) * 100).toFixed(1) : '0.0';
+    const concurrency = process.env.CONCURRENCY || '2';
+    const browserMode = process.env.BROWSER_MODE || 'scraping_browser';
+    const modeLabel = browserMode === 'scraping_browser' ? '☁️ Cloud API' : '🖥️ Local';
 
     return `\
-╔══════════════════════════════════════╗
-║    🤖 <b>AutoClicker Control Panel</b>    ║
-╚══════════════════════════════════════╝
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃   🤖 <b>AutoClicker Control Panel</b>   ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
 
-${stateIcon} <b>Status:</b> ${state}
-⏰ <b>Uptime:</b> ${uptime}
-🎯 <b>Clicks:</b> ✅ ${formatNumber(successClicks)} | ❌ ${formatNumber(s ? s.failures : 0)}
-📈 <b>Success Rate:</b> ${rate}%
+${stateIcon} <b>Status:</b> ${state}  ·  ⏰ ${uptime}
 
-<i>Select an option below to continue:</i>`;
+┌─── 📊 <b>Quick Stats</b> ───┐
+│ ✅ <b>${formatNumber(successClicks)}</b> success
+│ ❌ <b>${formatNumber(s ? s.failures : 0)}</b> failed
+│ 📈 <b>${rate}%</b> success rate
+│ ⚡ <b>${concurrency}x</b> slots · ${modeLabel}
+└────────────────────────┘
+
+<i>⬇️ Select an option below:</i>`;
   }
 
   getMainMenuKeyboard() {
     return [
       [
         { text: '📊 Dashboard', callback_data: 'dashboard' },
-        { text: '🟢 Status', callback_data: 'status' }
+        { text: '🟢 Live Status', callback_data: 'status' }
       ],
       [
-        { text: '🔗 Link Manager', callback_data: 'links_menu' },
-        { text: '⚙️ Settings', callback_data: 'settings' }
+        { text: '🔗 Links', callback_data: 'links_menu' },
+        { text: '🎮 Control', callback_data: 'worker_control' }
       ],
       [
-        { text: '🎮 Worker Control', callback_data: 'worker_control' },
+        { text: '⚙️ Settings', callback_data: 'settings' },
         { text: '💰 Earnings', callback_data: 'earnings' }
       ],
       [
-        { text: '🖥️ System Info', callback_data: 'sysinfo' },
-        { text: '📋 Log Export', callback_data: 'log_export' }
+        { text: '🖥️ System', callback_data: 'sysinfo' },
+        { text: '📋 Logs', callback_data: 'log_export' }
       ],
       [
         { text: '🔍 Last Click', callback_data: 'last_click' },
@@ -472,29 +479,163 @@ ${stateEmoji} <b>Current State:</b> ${state}
     const minDelay = process.env.MIN_DELAY || '60';
     const maxDelay = process.env.MAX_DELAY || '180';
     const browserMode = process.env.BROWSER_MODE || 'scraping_browser';
+    const concurrency = process.env.CONCURRENCY || '2';
+    const modeLabel = browserMode === 'scraping_browser' ? '☁️ Cloud Browser API' : '🖥️ Local Chromium';
+    const modeEmoji = browserMode === 'scraping_browser' ? '☁️' : '🖥️';
+
+    // Proxy info summary
+    const proxyHost = process.env.BRIGHT_DATA_PROXY_HOST || 'Not set';
+    const proxyZone = (process.env.BRIGHT_DATA_PROXY_USERNAME || '').split('-zone-')[1] || 'N/A';
+    const proxyCountries = (process.env.BRIGHT_DATA_COUNTRIES || '').split(',').filter(Boolean).length;
+
+    // Browser API info summary
+    const brdHost = process.env.BRD_BROWSER_HOST || 'Not set';
+    const brdZone = (process.env.BRD_BROWSER_USERNAME || '').split('-zone-')[1] || 'N/A';
+    const brdCountries = (process.env.BRD_BROWSER_COUNTRIES || '').split(',').filter(Boolean).length;
 
     return `\
-╔══════════════════════════════════════╗
-║          ⚙️ <b>SETTINGS</b>                  ║
-╚══════════════════════════════════════╝
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃        ⚙️ <b>SETTINGS CENTER</b>         ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
 
-⏳ <b>Delay Range:</b> ${minDelay}s — ${maxDelay}s
-🌐 <b>Browser Mode:</b> <code>${browserMode}</code>
+┌─── ⚡ <b>Performance</b> ───┐
+│ ⏳ Delay: <b>${minDelay}s — ${maxDelay}s</b>
+│ 🔀 Concurrency: <b>${concurrency} slots</b>
+└────────────────────────┘
 
-<i>Choose a setting to modify:</i>`;
+┌─── ${modeEmoji} <b>Engine</b> ───┐
+│ 🌐 Mode: <b>${modeLabel}</b>
+└────────────────────────┘
+
+┌─── 🛡️ <b>ISP Proxy</b> ───┐
+│ 🏠 Host: <code>${proxyHost}</code>
+│ 📦 Zone: <b>${proxyZone}</b>
+│ 🌍 Countries: <b>${proxyCountries}</b>
+└────────────────────────┘
+
+┌─── ☁️ <b>Browser API</b> ───┐
+│ 🏠 Host: <code>${brdHost}</code>
+│ 📦 Zone: <b>${brdZone}</b>
+│ 🌍 Countries: <b>${brdCountries}</b>
+└────────────────────────┘
+
+<i>⬇️ Tap to configure:</i>`;
   }
 
   getSettingsKeyboard() {
     return [
       [
-        { text: '⏳ Set Min Delay', callback_data: 'set_min_delay' },
-        { text: '⏳ Set Max Delay', callback_data: 'set_max_delay' }
+        { text: '⏳ Min Delay', callback_data: 'set_min_delay' },
+        { text: '⏳ Max Delay', callback_data: 'set_max_delay' }
       ],
       [
-        { text: '🌐 Toggle Browser Mode', callback_data: 'toggle_browser' }
+        { text: '🔀 Concurrency', callback_data: 'set_concurrency' },
+        { text: '🌐 Toggle Mode', callback_data: 'toggle_browser' }
+      ],
+      [
+        { text: '🛡️ ISP Proxy Config', callback_data: 'proxy_config' }
+      ],
+      [
+        { text: '☁️ Browser API Config', callback_data: 'browser_api_config' }
       ],
       [
         { text: '« Back to Menu', callback_data: 'main_menu' }
+      ]
+    ];
+  }
+
+  // ──── PROXY CONFIG SUB-MENU ────
+  getProxyConfigText() {
+    const host = process.env.BRIGHT_DATA_PROXY_HOST || 'Not set';
+    const port = process.env.BRIGHT_DATA_PROXY_PORT || 'Not set';
+    const username = process.env.BRIGHT_DATA_PROXY_USERNAME || 'Not set';
+    const password = process.env.BRIGHT_DATA_PROXY_PASSWORD || 'Not set';
+    const countries = process.env.BRIGHT_DATA_COUNTRIES || 'Not set';
+    const maskedPass = password !== 'Not set' ? password.slice(0, 4) + '••••' + password.slice(-2) : 'Not set';
+
+    return `\
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃    🛡️ <b>ISP PROXY CONFIGURATION</b>     ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+<i>Bright Data ISP Proxy (Local Mode)</i>
+
+┌─── Current Config ───┐
+│ 🏠 <b>Host:</b> <code>${host}</code>
+│ 🔌 <b>Port:</b> <code>${port}</code>
+│ 👤 <b>Username:</b>
+│    <code>${username}</code>
+│ 🔑 <b>Password:</b> <code>${maskedPass}</code>
+│ 🌍 <b>Countries:</b>
+│    <code>${countries}</code>
+└──────────────────────┘
+
+<i>⬇️ Tap a field to edit:</i>`;
+  }
+
+  getProxyConfigKeyboard() {
+    return [
+      [
+        { text: '🏠 Host', callback_data: 'set_proxy_host' },
+        { text: '🔌 Port', callback_data: 'set_proxy_port' }
+      ],
+      [
+        { text: '👤 Username', callback_data: 'set_proxy_user' },
+        { text: '🔑 Password', callback_data: 'set_proxy_pass' }
+      ],
+      [
+        { text: '🌍 Countries', callback_data: 'set_proxy_countries' }
+      ],
+      [
+        { text: '« Back to Settings', callback_data: 'settings' }
+      ]
+    ];
+  }
+
+  // ──── BROWSER API CONFIG SUB-MENU ────
+  getBrowserApiConfigText() {
+    const host = process.env.BRD_BROWSER_HOST || 'Not set';
+    const port = process.env.BRD_BROWSER_PORT || 'Not set';
+    const username = process.env.BRD_BROWSER_USERNAME || 'Not set';
+    const password = process.env.BRD_BROWSER_PASSWORD || 'Not set';
+    const countries = process.env.BRD_BROWSER_COUNTRIES || 'Not set';
+    const maskedPass = password !== 'Not set' ? password.slice(0, 4) + '••••' + password.slice(-2) : 'Not set';
+
+    return `\
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃   ☁️ <b>BROWSER API CONFIGURATION</b>    ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+<i>Bright Data Scraping Browser (Cloud Mode)</i>
+
+┌─── Current Config ───┐
+│ 🏠 <b>Host:</b> <code>${host}</code>
+│ 🔌 <b>Port:</b> <code>${port}</code>
+│ 👤 <b>Username:</b>
+│    <code>${username}</code>
+│ 🔑 <b>Password:</b> <code>${maskedPass}</code>
+│ 🌍 <b>Countries:</b>
+│    <code>${countries}</code>
+└──────────────────────┘
+
+<i>⬇️ Tap a field to edit:</i>`;
+  }
+
+  getBrowserApiConfigKeyboard() {
+    return [
+      [
+        { text: '🏠 Host', callback_data: 'set_brd_host' },
+        { text: '🔌 Port', callback_data: 'set_brd_port' }
+      ],
+      [
+        { text: '👤 Username', callback_data: 'set_brd_user' },
+        { text: '🔑 Password', callback_data: 'set_brd_pass' }
+      ],
+      [
+        { text: '🌍 Countries', callback_data: 'set_brd_countries' }
+      ],
+      [
+        { text: '« Back to Settings', callback_data: 'settings' }
       ]
     ];
   }
@@ -952,7 +1093,7 @@ ${statusIcon} <b>Status:</b> ${statusText}
         case 'set_min_delay':
           this.awaitingInput = { type: 'set_min_delay' };
           await this.editMessage(chatId, msgId,
-            `⏳ <b>Set Minimum Delay</b>\n\nCurrent: <b>${process.env.MIN_DELAY || '60'}s</b>\n\n📝 Send new value in seconds:`,
+            `⏳ <b>Set Minimum Delay</b>\n\nCurrent: <b>${process.env.MIN_DELAY || '60'}s</b>\n\n📝 Send new value in seconds (5-3600):`,
             [[{ text: '❌ Cancel', callback_data: 'settings' }]]
           );
           await this.answerCallback(callbackQuery.id);
@@ -961,7 +1102,16 @@ ${statusIcon} <b>Status:</b> ${statusText}
         case 'set_max_delay':
           this.awaitingInput = { type: 'set_max_delay' };
           await this.editMessage(chatId, msgId,
-            `⏳ <b>Set Maximum Delay</b>\n\nCurrent: <b>${process.env.MAX_DELAY || '180'}s</b>\n\n📝 Send new value in seconds:`,
+            `⏳ <b>Set Maximum Delay</b>\n\nCurrent: <b>${process.env.MAX_DELAY || '180'}s</b>\n\n📝 Send new value in seconds (10-7200):`,
+            [[{ text: '❌ Cancel', callback_data: 'settings' }]]
+          );
+          await this.answerCallback(callbackQuery.id);
+          break;
+
+        case 'set_concurrency':
+          this.awaitingInput = { type: 'set_concurrency' };
+          await this.editMessage(chatId, msgId,
+            `🔀 <b>Set Concurrency</b>\n\nCurrent: <b>${process.env.CONCURRENCY || '2'} parallel slots</b>\n\n📝 Send new value (1-5):\n\n⚠️ <i>Restart required after changing.</i>`,
             [[{ text: '❌ Cancel', callback_data: 'settings' }]]
           );
           await this.answerCallback(callbackQuery.id);
@@ -972,10 +1122,113 @@ ${statusIcon} <b>Status:</b> ${statusText}
           const newMode = current === 'scraping_browser' ? 'local' : 'scraping_browser';
           this.updateEnvVar('BROWSER_MODE', newMode);
           process.env.BROWSER_MODE = newMode;
-          await this.answerCallback(callbackQuery.id, `🌐 Browser mode: ${newMode}`, true);
+          const modeLabel = newMode === 'scraping_browser' ? '☁️ Cloud API' : '🖥️ Local';
+          await this.answerCallback(callbackQuery.id, `🌐 Switched to: ${modeLabel}`, true);
           await this.editMessage(chatId, msgId, this.getSettingsText(), this.getSettingsKeyboard());
           break;
         }
+
+        // ──── PROXY CONFIG ────
+        case 'proxy_config':
+          await this.editMessage(chatId, msgId, this.getProxyConfigText(), this.getProxyConfigKeyboard());
+          await this.answerCallback(callbackQuery.id);
+          break;
+
+        case 'set_proxy_host':
+          this.awaitingInput = { type: 'set_proxy_host' };
+          await this.editMessage(chatId, msgId,
+            `🏠 <b>Set Proxy Host</b>\n\nCurrent: <code>${process.env.BRIGHT_DATA_PROXY_HOST || 'Not set'}</code>\n\n📝 Send new hostname:`,
+            [[{ text: '❌ Cancel', callback_data: 'proxy_config' }]]
+          );
+          await this.answerCallback(callbackQuery.id);
+          break;
+
+        case 'set_proxy_port':
+          this.awaitingInput = { type: 'set_proxy_port' };
+          await this.editMessage(chatId, msgId,
+            `🔌 <b>Set Proxy Port</b>\n\nCurrent: <code>${process.env.BRIGHT_DATA_PROXY_PORT || 'Not set'}</code>\n\n📝 Send new port number:`,
+            [[{ text: '❌ Cancel', callback_data: 'proxy_config' }]]
+          );
+          await this.answerCallback(callbackQuery.id);
+          break;
+
+        case 'set_proxy_user':
+          this.awaitingInput = { type: 'set_proxy_user' };
+          await this.editMessage(chatId, msgId,
+            `👤 <b>Set Proxy Username</b>\n\nCurrent:\n<code>${process.env.BRIGHT_DATA_PROXY_USERNAME || 'Not set'}</code>\n\n📝 Send new username:`,
+            [[{ text: '❌ Cancel', callback_data: 'proxy_config' }]]
+          );
+          await this.answerCallback(callbackQuery.id);
+          break;
+
+        case 'set_proxy_pass':
+          this.awaitingInput = { type: 'set_proxy_pass' };
+          await this.editMessage(chatId, msgId,
+            `🔑 <b>Set Proxy Password</b>\n\nCurrent: <code>${(process.env.BRIGHT_DATA_PROXY_PASSWORD || '').slice(0, 4)}••••</code>\n\n📝 Send new password:`,
+            [[{ text: '❌ Cancel', callback_data: 'proxy_config' }]]
+          );
+          await this.answerCallback(callbackQuery.id);
+          break;
+
+        case 'set_proxy_countries':
+          this.awaitingInput = { type: 'set_proxy_countries' };
+          await this.editMessage(chatId, msgId,
+            `🌍 <b>Set Proxy Countries</b>\n\nCurrent:\n<code>${process.env.BRIGHT_DATA_COUNTRIES || 'Not set'}</code>\n\n📝 Send comma-separated country codes:\n<i>Example: in,us,gb,de,fr</i>`,
+            [[{ text: '❌ Cancel', callback_data: 'proxy_config' }]]
+          );
+          await this.answerCallback(callbackQuery.id);
+          break;
+
+        // ──── BROWSER API CONFIG ────
+        case 'browser_api_config':
+          await this.editMessage(chatId, msgId, this.getBrowserApiConfigText(), this.getBrowserApiConfigKeyboard());
+          await this.answerCallback(callbackQuery.id);
+          break;
+
+        case 'set_brd_host':
+          this.awaitingInput = { type: 'set_brd_host' };
+          await this.editMessage(chatId, msgId,
+            `🏠 <b>Set Browser API Host</b>\n\nCurrent: <code>${process.env.BRD_BROWSER_HOST || 'Not set'}</code>\n\n📝 Send new hostname:`,
+            [[{ text: '❌ Cancel', callback_data: 'browser_api_config' }]]
+          );
+          await this.answerCallback(callbackQuery.id);
+          break;
+
+        case 'set_brd_port':
+          this.awaitingInput = { type: 'set_brd_port' };
+          await this.editMessage(chatId, msgId,
+            `🔌 <b>Set Browser API Port</b>\n\nCurrent: <code>${process.env.BRD_BROWSER_PORT || 'Not set'}</code>\n\n📝 Send new port number:`,
+            [[{ text: '❌ Cancel', callback_data: 'browser_api_config' }]]
+          );
+          await this.answerCallback(callbackQuery.id);
+          break;
+
+        case 'set_brd_user':
+          this.awaitingInput = { type: 'set_brd_user' };
+          await this.editMessage(chatId, msgId,
+            `👤 <b>Set Browser API Username</b>\n\nCurrent:\n<code>${process.env.BRD_BROWSER_USERNAME || 'Not set'}</code>\n\n📝 Send new username:`,
+            [[{ text: '❌ Cancel', callback_data: 'browser_api_config' }]]
+          );
+          await this.answerCallback(callbackQuery.id);
+          break;
+
+        case 'set_brd_pass':
+          this.awaitingInput = { type: 'set_brd_pass' };
+          await this.editMessage(chatId, msgId,
+            `🔑 <b>Set Browser API Password</b>\n\nCurrent: <code>${(process.env.BRD_BROWSER_PASSWORD || '').slice(0, 4)}••••</code>\n\n📝 Send new password:`,
+            [[{ text: '❌ Cancel', callback_data: 'browser_api_config' }]]
+          );
+          await this.answerCallback(callbackQuery.id);
+          break;
+
+        case 'set_brd_countries':
+          this.awaitingInput = { type: 'set_brd_countries' };
+          await this.editMessage(chatId, msgId,
+            `🌍 <b>Set Browser API Countries</b>\n\nCurrent:\n<code>${process.env.BRD_BROWSER_COUNTRIES || 'Not set'}</code>\n\n📝 Send comma-separated country codes:\n<i>Example: in,us,gb,de,fr</i>`,
+            [[{ text: '❌ Cancel', callback_data: 'browser_api_config' }]]
+          );
+          await this.answerCallback(callbackQuery.id);
+          break;
 
         // ──── OTHER PAGES ────
         case 'earnings':
@@ -1233,6 +1486,205 @@ ${statusIcon} <b>Status:</b> ${statusText}
           [
             [{ text: '🔄 Restart Worker', callback_data: 'worker_restart_confirm' }],
             [{ text: '⚙️ Settings', callback_data: 'settings' }]
+          ]
+        );
+        break;
+      }
+
+      case 'set_concurrency': {
+        const val = parseInt(text, 10);
+        if (isNaN(val) || val < 1 || val > 5) {
+          await this.sendMessageWithKeyboard(
+            '❌ Invalid value! Must be 1-5.',
+            [[{ text: '⚙️ Back to Settings', callback_data: 'settings' }]]
+          );
+          return;
+        }
+        this.updateEnvVar('CONCURRENCY', String(val));
+        process.env.CONCURRENCY = String(val);
+        await this.sendMessageWithKeyboard(
+          `✅ <b>Concurrency updated to ${val} slots</b>\n\n⚠️ <i>Restart worker to apply new slot count.</i>`,
+          [
+            [{ text: '🔄 Restart Worker', callback_data: 'worker_restart_confirm' }],
+            [{ text: '⚙️ Settings', callback_data: 'settings' }]
+          ]
+        );
+        break;
+      }
+
+      // ──── PROXY CONFIG INPUTS ────
+      case 'set_proxy_host': {
+        if (!text || text.length < 3) {
+          await this.sendMessageWithKeyboard('❌ Invalid hostname!', [[{ text: '🛡️ Back', callback_data: 'proxy_config' }]]);
+          return;
+        }
+        this.updateEnvVar('BRIGHT_DATA_PROXY_HOST', text);
+        process.env.BRIGHT_DATA_PROXY_HOST = text;
+        await this.sendMessageWithKeyboard(
+          `✅ <b>Proxy host updated:</b>\n<code>${text}</code>`,
+          [
+            [{ text: '🔄 Restart', callback_data: 'worker_restart_confirm' }],
+            [{ text: '🛡️ Proxy Config', callback_data: 'proxy_config' }]
+          ]
+        );
+        break;
+      }
+
+      case 'set_proxy_port': {
+        const val = parseInt(text, 10);
+        if (isNaN(val) || val < 1 || val > 65535) {
+          await this.sendMessageWithKeyboard('❌ Invalid port! (1-65535)', [[{ text: '🛡️ Back', callback_data: 'proxy_config' }]]);
+          return;
+        }
+        this.updateEnvVar('BRIGHT_DATA_PROXY_PORT', String(val));
+        process.env.BRIGHT_DATA_PROXY_PORT = String(val);
+        await this.sendMessageWithKeyboard(
+          `✅ <b>Proxy port updated to ${val}</b>`,
+          [
+            [{ text: '🔄 Restart', callback_data: 'worker_restart_confirm' }],
+            [{ text: '🛡️ Proxy Config', callback_data: 'proxy_config' }]
+          ]
+        );
+        break;
+      }
+
+      case 'set_proxy_user': {
+        if (!text || text.length < 3) {
+          await this.sendMessageWithKeyboard('❌ Invalid username!', [[{ text: '🛡️ Back', callback_data: 'proxy_config' }]]);
+          return;
+        }
+        this.updateEnvVar('BRIGHT_DATA_PROXY_USERNAME', text);
+        process.env.BRIGHT_DATA_PROXY_USERNAME = text;
+        await this.sendMessageWithKeyboard(
+          `✅ <b>Proxy username updated</b>`,
+          [
+            [{ text: '🔄 Restart', callback_data: 'worker_restart_confirm' }],
+            [{ text: '🛡️ Proxy Config', callback_data: 'proxy_config' }]
+          ]
+        );
+        break;
+      }
+
+      case 'set_proxy_pass': {
+        if (!text || text.length < 3) {
+          await this.sendMessageWithKeyboard('❌ Invalid password!', [[{ text: '🛡️ Back', callback_data: 'proxy_config' }]]);
+          return;
+        }
+        this.updateEnvVar('BRIGHT_DATA_PROXY_PASSWORD', text);
+        process.env.BRIGHT_DATA_PROXY_PASSWORD = text;
+        await this.sendMessageWithKeyboard(
+          `✅ <b>Proxy password updated</b>`,
+          [
+            [{ text: '🔄 Restart', callback_data: 'worker_restart_confirm' }],
+            [{ text: '🛡️ Proxy Config', callback_data: 'proxy_config' }]
+          ]
+        );
+        break;
+      }
+
+      case 'set_proxy_countries': {
+        const cleaned = text.toLowerCase().replace(/\s+/g, '').replace(/,+/g, ',').replace(/^,|,$/g, '');
+        if (!cleaned || cleaned.length < 2) {
+          await this.sendMessageWithKeyboard('❌ Invalid country codes!', [[{ text: '🛡️ Back', callback_data: 'proxy_config' }]]);
+          return;
+        }
+        this.updateEnvVar('BRIGHT_DATA_COUNTRIES', cleaned);
+        process.env.BRIGHT_DATA_COUNTRIES = cleaned;
+        const count = cleaned.split(',').filter(Boolean).length;
+        await this.sendMessageWithKeyboard(
+          `✅ <b>Proxy countries updated (${count} countries)</b>\n<code>${cleaned}</code>`,
+          [
+            [{ text: '🔄 Restart', callback_data: 'worker_restart_confirm' }],
+            [{ text: '🛡️ Proxy Config', callback_data: 'proxy_config' }]
+          ]
+        );
+        break;
+      }
+
+      // ──── BROWSER API CONFIG INPUTS ────
+      case 'set_brd_host': {
+        if (!text || text.length < 3) {
+          await this.sendMessageWithKeyboard('❌ Invalid hostname!', [[{ text: '☁️ Back', callback_data: 'browser_api_config' }]]);
+          return;
+        }
+        this.updateEnvVar('BRD_BROWSER_HOST', text);
+        process.env.BRD_BROWSER_HOST = text;
+        await this.sendMessageWithKeyboard(
+          `✅ <b>Browser API host updated:</b>\n<code>${text}</code>`,
+          [
+            [{ text: '🔄 Restart', callback_data: 'worker_restart_confirm' }],
+            [{ text: '☁️ Browser API', callback_data: 'browser_api_config' }]
+          ]
+        );
+        break;
+      }
+
+      case 'set_brd_port': {
+        const val = parseInt(text, 10);
+        if (isNaN(val) || val < 1 || val > 65535) {
+          await this.sendMessageWithKeyboard('❌ Invalid port! (1-65535)', [[{ text: '☁️ Back', callback_data: 'browser_api_config' }]]);
+          return;
+        }
+        this.updateEnvVar('BRD_BROWSER_PORT', String(val));
+        process.env.BRD_BROWSER_PORT = String(val);
+        await this.sendMessageWithKeyboard(
+          `✅ <b>Browser API port updated to ${val}</b>`,
+          [
+            [{ text: '🔄 Restart', callback_data: 'worker_restart_confirm' }],
+            [{ text: '☁️ Browser API', callback_data: 'browser_api_config' }]
+          ]
+        );
+        break;
+      }
+
+      case 'set_brd_user': {
+        if (!text || text.length < 3) {
+          await this.sendMessageWithKeyboard('❌ Invalid username!', [[{ text: '☁️ Back', callback_data: 'browser_api_config' }]]);
+          return;
+        }
+        this.updateEnvVar('BRD_BROWSER_USERNAME', text);
+        process.env.BRD_BROWSER_USERNAME = text;
+        await this.sendMessageWithKeyboard(
+          `✅ <b>Browser API username updated</b>`,
+          [
+            [{ text: '🔄 Restart', callback_data: 'worker_restart_confirm' }],
+            [{ text: '☁️ Browser API', callback_data: 'browser_api_config' }]
+          ]
+        );
+        break;
+      }
+
+      case 'set_brd_pass': {
+        if (!text || text.length < 3) {
+          await this.sendMessageWithKeyboard('❌ Invalid password!', [[{ text: '☁️ Back', callback_data: 'browser_api_config' }]]);
+          return;
+        }
+        this.updateEnvVar('BRD_BROWSER_PASSWORD', text);
+        process.env.BRD_BROWSER_PASSWORD = text;
+        await this.sendMessageWithKeyboard(
+          `✅ <b>Browser API password updated</b>`,
+          [
+            [{ text: '🔄 Restart', callback_data: 'worker_restart_confirm' }],
+            [{ text: '☁️ Browser API', callback_data: 'browser_api_config' }]
+          ]
+        );
+        break;
+      }
+
+      case 'set_brd_countries': {
+        const cleaned = text.toLowerCase().replace(/\s+/g, '').replace(/,+/g, ',').replace(/^,|,$/g, '');
+        if (!cleaned || cleaned.length < 2) {
+          await this.sendMessageWithKeyboard('❌ Invalid country codes!', [[{ text: '☁️ Back', callback_data: 'browser_api_config' }]]);
+          return;
+        }
+        this.updateEnvVar('BRD_BROWSER_COUNTRIES', cleaned);
+        process.env.BRD_BROWSER_COUNTRIES = cleaned;
+        const count = cleaned.split(',').filter(Boolean).length;
+        await this.sendMessageWithKeyboard(
+          `✅ <b>Browser API countries updated (${count} countries)</b>\n<code>${cleaned}</code>`,
+          [
+            [{ text: '🔄 Restart', callback_data: 'worker_restart_confirm' }],
+            [{ text: '☁️ Browser API', callback_data: 'browser_api_config' }]
           ]
         );
         break;

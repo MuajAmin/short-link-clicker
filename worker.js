@@ -455,6 +455,55 @@ function getNextLink() {
   return item;
 }
 
+// ==========================================
+// ANTI-COLLISION COUNTRY ALLOCATOR
+// Ensures concurrent slots NEVER pick the same country simultaneously
+// ==========================================
+
+const activeSlotCountries = new Map(); // slotId -> countryCode
+const lastSlotCountries = new Map();   // slotId -> countryCode
+
+function getAvailableCountriesList() {
+  const raw = process.env.BRD_BROWSER_COUNTRIES || process.env.BRIGHT_DATA_COUNTRIES || '';
+  return raw.split(',').map(c => c.trim().toLowerCase()).filter(Boolean);
+}
+
+function allocateCountryForSlot(slotId) {
+  const all = getAvailableCountriesList();
+  if (all.length === 0) return null;
+  if (all.length === 1) return all[0];
+
+  // Currently occupied countries by other active slots
+  const occupied = [];
+  for (const [id, c] of activeSlotCountries.entries()) {
+    if (id !== slotId && c) occupied.push(c);
+  }
+
+  const lastUsed = lastSlotCountries.get(slotId);
+
+  // Filter 1: not occupied by other slots AND not the last country used by this slot
+  let candidates = all.filter(c => !occupied.includes(c) && c !== lastUsed);
+
+  // Fallback 1: if all remaining were lastUsed, just pick any not occupied
+  if (candidates.length === 0) {
+    candidates = all.filter(c => !occupied.includes(c));
+  }
+
+  // Fallback 2: if all countries are occupied, fallback to all
+  if (candidates.length === 0) {
+    candidates = all;
+  }
+
+  const picked = candidates[Math.floor(Math.random() * candidates.length)];
+  activeSlotCountries.set(slotId, picked);
+  lastSlotCountries.set(slotId, picked);
+  return picked;
+}
+
+function releaseCountryForSlot(slotId) {
+  activeSlotCountries.delete(slotId);
+}
+
 /**
  * Independent runner for an individual worker slot
  * @param {number} slotId
@@ -495,6 +544,14 @@ async function runSlot(slotId) {
     stats.currentStatus.linkIndex = item.linkIndex;
     stats.currentStatus.totalLinks = item.totalLinks;
 
+    // Allocate an anti-collision country exclusively for this slot
+    let targetCountry = allocateCountryForSlot(slotId);
+    const otherActiveList = [...activeSlotCountries.entries()]
+      .filter(([id]) => id !== slotId)
+      .map(([id, c]) => `Slot #${id}:${c.toUpperCase()}`)
+      .join(', ');
+    logInfo(`[Slot #${slotId}] Country allocated: ${targetCountry ? targetCountry.toUpperCase() : 'ANY'} (Other active: ${otherActiveList || 'None'})`);
+
     activeResolvingCount++;
     logInfo(`[Slot #${slotId}] Processing link [${item.linkIndex}/${item.totalLinks}]: ${colors.bold}${currentLink}${colors.reset}`);
 
@@ -506,13 +563,13 @@ async function runSlot(slotId) {
     try {
       const CLICK_TIMEOUT_MS = 270000;
 
-      const attemptExpand = async () => {
+      const attemptExpand = async (countryToUse = targetCountry) => {
         let timeoutHandle;
         const timeoutPromise = new Promise((_, reject) => {
           timeoutHandle = setTimeout(() => reject(new Error('Click resolution timed out after 270s')), CLICK_TIMEOUT_MS);
         });
         return await Promise.race([
-          expandLink(currentLink, { debug: true, fullResult: true, context: expandContext }),
+          expandLink(currentLink, { debug: true, fullResult: true, context: expandContext, country: countryToUse }),
           timeoutPromise
         ]).finally(() => {
           clearTimeout(timeoutHandle);
@@ -521,7 +578,7 @@ async function runSlot(slotId) {
 
       let expandOutput;
       try {
-        expandOutput = await attemptExpand();
+        expandOutput = await attemptExpand(targetCountry);
       } catch (firstErr) {
         const isRetryable = firstErr.message && (
           firstErr.message.includes('IP address changed') ||
@@ -534,7 +591,8 @@ async function runSlot(slotId) {
           logWarning(`[Slot #${slotId}] Attempt failed on ${currentLink} (${firstErr.message}). Retrying once with fresh session in 5s...`);
           await slotSleep(slotId, 5000);
           expandContext = {};
-          expandOutput = await attemptExpand();
+          targetCountry = allocateCountryForSlot(slotId);
+          expandOutput = await attemptExpand(targetCountry);
         } else {
           throw firstErr;
         }
@@ -561,6 +619,7 @@ async function runSlot(slotId) {
       finalResult = err && err.message ? err.message.replace(/^Error:\s*/, '') : String(err);
     } finally {
       activeResolvingCount = Math.max(0, activeResolvingCount - 1);
+      releaseCountryForSlot(slotId);
     }
 
     durationMs = Date.now() - clickStartTime;

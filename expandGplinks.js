@@ -109,8 +109,8 @@ function fetchProxyIpInfo(proxy) {
 /**
  * Load proxy from .env (Bright Data) first, then fall back to proxies.txt
  */
-function getProxy() {
-  // Priority 1: Bright Data credentials from .env
+function getProxy(targetCountry = null) {
+  // Priority 1: .env Bright Data residential/ISP proxy
   const bdHost = process.env.BRIGHT_DATA_PROXY_HOST;
   const bdPort = process.env.BRIGHT_DATA_PROXY_PORT;
   const bdUser = process.env.BRIGHT_DATA_PROXY_USERNAME;
@@ -125,15 +125,17 @@ function getProxy() {
     // errors on gplinks.
     const sessionId = `s${Date.now()}${Math.random().toString(36).slice(2, 8)}`;
 
-    // Pick a random country from BRIGHT_DATA_COUNTRIES (e.g. "in,bd,id,us")
+    // Pick a country: explicit targetCountry or random from BRIGHT_DATA_COUNTRIES
     const countriesRaw = process.env.BRIGHT_DATA_COUNTRIES || '';
     const countries = countriesRaw.split(',').map(c => c.trim().toLowerCase()).filter(Boolean);
     let countryTag = '';
-    let pickedCountry = '';
-    if (countries.length > 0) {
+    let pickedCountry = targetCountry ? targetCountry.toLowerCase() : '';
+    if (!pickedCountry && countries.length > 0) {
       pickedCountry = countries[Math.floor(Math.random() * countries.length)];
+    }
+    if (pickedCountry) {
       countryTag = `-country-${pickedCountry}`;
-      console.log(`[Proxy] 🌍 Selected country: ${pickedCountry.toUpperCase()} (from ${countries.join(', ')})`);
+      console.log(`[Proxy] 🌍 Selected country: ${pickedCountry.toUpperCase()} (from ${countries.join(', ') || pickedCountry})`);
     }
 
     // Build username: base + country + session
@@ -189,7 +191,7 @@ function getProxy() {
 /**
  * Load Bright Data Scraping Browser (Browser API) WebSocket configuration
  */
-function getScrapingBrowserConfig() {
+function getScrapingBrowserConfig(targetCountry = null) {
   const host = process.env.BRD_BROWSER_HOST || 'brd.superproxy.io';
   const port = process.env.BRD_BROWSER_PORT || 9222;
   const user = process.env.BRD_BROWSER_USERNAME;
@@ -201,12 +203,14 @@ function getScrapingBrowserConfig() {
   const countriesRaw = process.env.BRD_BROWSER_COUNTRIES || process.env.BRIGHT_DATA_COUNTRIES || '';
   const countries = countriesRaw.split(',').map(c => c.trim().toLowerCase()).filter(Boolean);
   let countryTag = '';
-  let pickedCountry = '';
+  let pickedCountry = targetCountry ? targetCountry.toLowerCase() : '';
 
-  if (countries.length > 0) {
+  if (!pickedCountry && countries.length > 0) {
     pickedCountry = countries[Math.floor(Math.random() * countries.length)];
+  }
+  if (pickedCountry) {
     countryTag = `-country-${pickedCountry}`;
-    console.log(`[BrowserAPI] 🌍 Selected country: ${pickedCountry.toUpperCase()} (from ${countries.join(', ')})`);
+    console.log(`[BrowserAPI] 🌍 Selected country: ${pickedCountry.toUpperCase()} (from ${countries.join(', ') || pickedCountry})`);
   }
 
   let username = user;
@@ -246,7 +250,8 @@ async function expandGplinks(shortlinkUrl, options = {}) {
   };
 
   const engineMode = (options.mode || process.env.BROWSER_MODE || 'scraping_browser').toLowerCase();
-  const sbrConfig = engineMode === 'scraping_browser' ? getScrapingBrowserConfig() : null;
+  const targetCountry = options.country || null;
+  const sbrConfig = engineMode === 'scraping_browser' ? getScrapingBrowserConfig(targetCountry) : null;
   const isScrapingBrowser = engineMode === 'scraping_browser' && !!sbrConfig;
 
   let proxyResult;
@@ -273,7 +278,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     log(`[Engine] Using Local Chromium + Real-Browser + ISP Proxy`);
     proxyResult = options.proxy
       ? { proxy: options.proxy, source: 'custom', country: 'CUSTOM', sessionId: 'custom' }
-      : getProxy();
+      : getProxy(targetCountry);
     proxy = proxyResult.proxy;
     proxyDetails.country = proxyResult.country || 'ANY';
     proxyDetails.countryCode = proxyResult.country || 'ANY';
