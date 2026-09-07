@@ -575,7 +575,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
             if (url.includes('gplinks.co') || url.includes('gplinks.com')) {
               if (type === 'media' || type === 'font') {
                 blockedRequestsCount++;
-                await cdpClient.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }).catch(() => {});
+                await cdpClient.send('Fetch.failRequest', { requestId, errorReason: 'Failed' }).catch(() => {});
                 return;
               }
               allowedRequestsCount++;
@@ -587,7 +587,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
             const isMediaStream = url.includes('.mp4') || url.includes('.webm') || url.includes('.m3u8') || url.includes('.ts');
             if (type === 'media' || type === 'font' || isMediaStream) {
               blockedRequestsCount++;
-              await cdpClient.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }).catch(() => {});
+              await cdpClient.send('Fetch.failRequest', { requestId, errorReason: 'Failed' }).catch(() => {});
               return;
             }
 
@@ -646,7 +646,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
               }
               // Block ALL other images (article images, thumbnails etc.)
               blockedRequestsCount++;
-              await cdpClient.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }).catch(() => {});
+              await cdpClient.send('Fetch.failRequest', { requestId, errorReason: 'Failed' }).catch(() => {});
               return;
             }
 
@@ -872,7 +872,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       if (url.includes('gplinks.co') || url.includes('gplinks.com')) {
         if (type === 'media' || type === 'font') {
           blockedRequestsCount++;
-          req.abort('aborted').catch(() => {});
+          req.abort('failed').catch(() => {});
           return;
         }
         allowedRequestsCount++;
@@ -883,7 +883,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       // 3. Block ALL video/audio media and web fonts everywhere (huge data savings!)
       if (type === 'media' || type === 'font') {
         blockedRequestsCount++;
-        req.abort('aborted').catch(() => {});
+        req.abort('failed').catch(() => {});
         return;
       }
 
@@ -943,7 +943,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
         }
         // Block heavy article images directly (safe from anti-adblockers)
         blockedRequestsCount++;
-        req.abort('aborted').catch(() => {});
+        req.abort('failed').catch(() => {});
         return;
       }
 
@@ -1033,25 +1033,41 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       log(`Phase 1: Setting organic referrer: ${organicReferer}`);
       await page.setExtraHTTPHeaders({ 'Referer': organicReferer }).catch(() => {});
     }
-    try {
-      await page.goto(gateBypassUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
-    } catch (navErr) {
-      log('Phase 1 goto notice:', navErr.message);
-      const latestIpInfo = await ipInfoPromise.catch(() => null);
-      if (latestIpInfo && latestIpInfo.error) {
-        throw new Error(`Proxy error: ${latestIpInfo.error}`);
-      }
-      const cur = page.url();
-      const isWarmingDomain = cur.includes('duckduckgo.com') ||
-                              cur.includes('news.ycombinator.com') ||
-                              cur.includes('wikipedia.org') ||
-                              cur.includes('google.com') ||
-                              cur.includes('youtube.com') ||
-                              cur.includes('reddit.com');
-      if (!cur.includes('about:blank') && !cur.startsWith('chrome-error://') && cur !== gateBypassUrl && !isWarmingDomain) {
-        log('Page already in redirect chain despite goto event error:', cur);
-      } else {
-        throw navErr;
+    let phase1Retries = 0;
+    const maxPhase1Retries = 2;
+    while (phase1Retries <= maxPhase1Retries) {
+      try {
+        await page.goto(gateBypassUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
+        break;
+      } catch (navErr) {
+        log('Phase 1 goto notice:', navErr.message);
+
+        // ERR_BLOCKED_BY_CLIENT during navigation means ad-block detection triggered
+        // Retry with a short delay to let the page settle
+        if (navErr.message.includes('ERR_BLOCKED_BY_CLIENT') && phase1Retries < maxPhase1Retries) {
+          phase1Retries++;
+          log(`Phase 1: ERR_BLOCKED_BY_CLIENT detected, retrying navigation (attempt ${phase1Retries + 1})...`);
+          await new Promise(r => setTimeout(r, 2000));
+          continue;
+        }
+
+        const latestIpInfo = await ipInfoPromise.catch(() => null);
+        if (latestIpInfo && latestIpInfo.error) {
+          throw new Error(`Proxy error: ${latestIpInfo.error}`);
+        }
+        const cur = page.url();
+        const isWarmingDomain = cur.includes('duckduckgo.com') ||
+                                cur.includes('news.ycombinator.com') ||
+                                cur.includes('wikipedia.org') ||
+                                cur.includes('google.com') ||
+                                cur.includes('youtube.com') ||
+                                cur.includes('reddit.com');
+        if (!cur.includes('about:blank') && !cur.startsWith('chrome-error://') && cur !== gateBypassUrl && !isWarmingDomain) {
+          log('Page already in redirect chain despite goto event error:', cur);
+          break;
+        } else {
+          throw navErr;
+        }
       }
     }
 
@@ -1645,7 +1661,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
 
     let destinationUrl = null;
     let capturedDestinationUrl = null;
-    const phase3MaxWaitMs = isScrapingBrowser ? 45000 : 60000;
+    const phase3MaxWaitMs = isScrapingBrowser ? 60000 : 75000;
     const phase3Start = Date.now();
 
     const isFinalUrl = (u) => {
@@ -1671,15 +1687,97 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     };
     page.on('framenavigated', phase3NavHandler);
 
+    // Intercept the AJAX POST to /links/go which returns {"status":"success","url":"..."}
+    const phase3ResponseHandler = async (res) => {
+      try {
+        const resUrl = res.url();
+        if (resUrl.includes('/links/go') && res.request().method() === 'POST') {
+          const text = await res.text().catch(() => '');
+          log('Phase 3: Intercepted /links/go response:', text.substring(0, 200));
+          try {
+            const json = JSON.parse(text);
+            if (json && json.url && json.status === 'success') {
+              capturedDestinationUrl = json.url;
+              log('Phase 3: Captured destination URL from /links/go AJAX:', json.url);
+            }
+          } catch (_) {}
+        }
+      } catch (_) {}
+    };
+    page.on('response', phase3ResponseHandler);
+
+    // Inject fetch/XHR interceptor to capture /links/go destination from AJAX response
+    await page.evaluate(() => {
+      // Patch fetch
+      const origFetch = window.fetch;
+      window.fetch = function(...args) {
+        const url = (typeof args[0] === 'string') ? args[0] : (args[0] && args[0].url) || '';
+        return origFetch.apply(this, args).then(response => {
+          if (url.includes('/links/go')) {
+            response.clone().text().then(text => {
+              try {
+                const json = JSON.parse(text);
+                if (json && json.url && json.status === 'success') {
+                  window.__gplinks_destination = json.url;
+                  window.location.href = json.url;
+                }
+              } catch (_) {}
+            }).catch(() => {});
+          }
+          return response;
+        });
+      };
+      // Patch XMLHttpRequest
+      const origOpen = XMLHttpRequest.prototype.open;
+      const origSend = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.open = function(method, url, ...rest) {
+        this.__gplinks_url = url;
+        return origOpen.call(this, method, url, ...rest);
+      };
+      XMLHttpRequest.prototype.send = function(...args) {
+        if (this.__gplinks_url && this.__gplinks_url.includes('/links/go')) {
+          this.addEventListener('load', () => {
+            try {
+              const json = JSON.parse(this.responseText);
+              if (json && json.url && json.status === 'success') {
+                window.__gplinks_destination = json.url;
+                window.location.href = json.url;
+              }
+            } catch (_) {}
+          });
+        }
+        return origSend.apply(this, args);
+      };
+    }).catch(() => {});
+
     while (Date.now() - phase3Start < phase3MaxWaitMs) {
       if (capturedDestinationUrl) {
         destinationUrl = capturedDestinationUrl;
         break;
       }
+      // Also check in-page captured destination (from fetch/XHR interceptor)
+      if (!capturedDestinationUrl) {
+        const inPageDest = await page.evaluate(() => window.__gplinks_destination).catch(() => null);
+        if (inPageDest && isFinalUrl(inPageDest)) {
+          capturedDestinationUrl = inPageDest;
+          log('Phase 3: Captured destination URL from in-page interceptor:', inPageDest);
+          destinationUrl = inPageDest;
+          break;
+        }
+      }
       const cur = page.url();
       if (isFinalUrl(cur)) {
         destinationUrl = cur;
         break;
+      }
+
+      // Also check in-page captured destination (from fetch/XHR interceptor)
+      if (!capturedDestinationUrl) {
+        const inPageDest = await page.evaluate(() => window.__gplinks_destination).catch(() => null);
+        if (inPageDest && isFinalUrl(inPageDest)) {
+          capturedDestinationUrl = inPageDest;
+          log('Phase 3: Captured destination URL from in-page interceptor:', inPageDest);
+        }
       }
 
       // Check if Chrome error page contains destination URL (e.g. Telegram t.me tunnel error)
@@ -1781,6 +1879,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     }
 
     page.off('framenavigated', phase3NavHandler);
+    page.off('response', phase3ResponseHandler);
 
     if (!destinationUrl) {
       const finalCheck = page.url();
