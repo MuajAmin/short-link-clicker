@@ -390,6 +390,19 @@ async function expandGplinks(shortlinkUrl, options = {}) {
   let mockedRequestsCount = 0;
   let allowedRequestsCount = 0;
 
+  // Track network response transfer sizes across all browser modes (Scraping Browser & Local)
+  page.on('response', (res) => {
+    try {
+      const headers = res.headers();
+      const len = parseInt(headers['content-length'] || '0', 10);
+      if (len > 0) {
+        bytesTransferred += len;
+      } else {
+        bytesTransferred += 500; // minimal estimation for chunked responses
+      }
+    } catch (_) {}
+  });
+
   try {
     if (isScrapingBrowser) {
       // ── BANDWIDTH OPTIMIZATION FOR SCRAPING BROWSER (CDP Fetch API) ──
@@ -658,6 +671,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
 
             // 11. Allow everything else (essential HTML, CSS, JS for the flow)
             allowedRequestsCount++;
+            bytesTransferred += 500;
             await cdpClient.send('Fetch.continueRequest', { requestId }).catch(() => {});
           } catch (err) {
             // If CDP session is dead, just try to continue
@@ -826,22 +840,6 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       /beacon/i,
       /sponsor/i
     ];
-
-    bytesTransferred = 0;
-    blockedRequestsCount = 0;
-    allowedRequestsCount = 0;
-
-    page.on('response', (res) => {
-      try {
-        const headers = res.headers();
-        const len = parseInt(headers['content-length'] || '0', 10);
-        if (len > 0) {
-          bytesTransferred += len;
-        } else {
-          bytesTransferred += 350; // minimal estimation for chunked responses
-        }
-      } catch (_) {}
-    });
 
     page.on('request', (req) => {
       const type = req.resourceType();
@@ -1613,7 +1611,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       try {
         phase3Cdp = await page.target().createCDPSession();
         log('Created fresh Phase 3 CDP session for Captcha.solve');
-        phase3Cdp.send('Captcha.solve', { detectTimeout: 45000 }).then((res) => {
+        phase3Cdp.send('Captcha.solve', { detectTimeout: 30000 }).then((res) => {
           log('Phase 3 Captcha.solve response:', JSON.stringify(res));
           if (res && res.status === 'solve_failed') {
             captchaSolveFailed = true;
@@ -1702,12 +1700,10 @@ async function expandGplinks(shortlinkUrl, options = {}) {
           break;
         }
 
-        // If Turnstile is still pending after 10s, retry Captcha.solve and attempt iframe box click
+        // If Turnstile is still pending after 10s, attempt iframe box click ONLY in Local mode
+        // (In Scraping Browser mode, the cloud solver handles interaction; manual clicks cause event conflicts)
         const elapsedP3 = Date.now() - phase3Start;
-        if (elapsedP3 > 10000 && info.tokenLen === 0) {
-          if (phase3Cdp && elapsedP3 % 12000 < 1500) {
-            phase3Cdp.send('Captcha.solve', { detectTimeout: 15000 }).catch(() => {});
-          }
+        if (!isScrapingBrowser && elapsedP3 > 10000 && info.tokenLen === 0) {
           try {
             const frames = page.frames();
             for (const f of frames) {
@@ -1715,7 +1711,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
                 const box = await f.$('input[type="checkbox"], .ctp-checkbox-label, #challenge-stage, .mark, .cb-lb');
                 if (box) {
                   await box.click().catch(() => {});
-                  log('Attempted click on Turnstile challenge box in iframe');
+                  log('Attempted click on Turnstile challenge box in iframe (Local mode)');
                   break;
                 }
               }
@@ -1723,9 +1719,14 @@ async function expandGplinks(shortlinkUrl, options = {}) {
           } catch (_) {}
         }
 
-        // Fast-fail if Bright Data cloud captcha solver reported solve_failed and token is still empty after 40s
-        if (isScrapingBrowser && captchaSolveFailed && elapsedP3 > 40000 && info.tokenLen === 0) {
+        // Fast-fail IMMEDIATELY if Bright Data cloud captcha solver reported solve_failed or error
+        if (isScrapingBrowser && captchaSolveFailed && info.tokenLen === 0) {
           throw new Error(`Turnstile solver failed on this IP session (${captchaSolveError || 'resolve_fail'}) — rotating session`);
+        }
+
+        // Fast-fail if Scraping Browser exceeded 32s without acquiring a Turnstile token
+        if (isScrapingBrowser && elapsedP3 > 32000 && info.tokenLen === 0) {
+          throw new Error(`Turnstile solver timed out (no token after 32s) — rotating session`);
         }
 
         // When Turnstile is solved (tokenLen > 50) and button is enabled (btnDisabled === false)

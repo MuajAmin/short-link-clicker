@@ -801,6 +801,22 @@ async function runSlot(slotId) {
             firstErr.message.includes('challenge-platform')
           );
           if (isRetryable && isRunning && !isPaused) {
+            // If Turnstile failed on this account/IP, avoid retrying with the same account
+            if (firstErr.message.includes('Turnstile solver failed') || firstErr.message.includes('resolve_fail')) {
+              let badAccountId = expandContext.proxyDetails ? expandContext.proxyDetails.accountId : null;
+              if (!badAccountId) {
+                const accMatch = firstErr.message.match(/Account #(\d+)/i);
+                if (accMatch) badAccountId = parseInt(accMatch[1], 10);
+              }
+              if (!badAccountId) {
+                const fallbackAcc = bdPool.selectAccount(slotId);
+                if (fallbackAcc) badAccountId = fallbackAcc.id;
+              }
+              if (badAccountId && !failedAccountIds.includes(badAccountId)) {
+                failedAccountIds.push(badAccountId);
+                logWarning(`[Slot #${slotId}] Turnstile failed on Account #${badAccountId}. Rotating to fresh account for retry...`);
+              }
+            }
             logWarning(`[Slot #${slotId}] Attempt failed on ${currentLink} (${firstErr.message}). Retrying once with fresh session in 5s...`);
             await slotSleep(slotId, 5000);
             expandContext = {
