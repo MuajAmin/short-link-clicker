@@ -275,15 +275,30 @@ async function expandOuo(shortlinkUrl, options = {}) {
       const resType = (resourceType || '').toLowerCase();
 
       try {
-        // 1. NEVER block: Cloudflare Turnstile & verification platform
-        if (reqUrl.includes('challenges.cloudflare.com') || reqUrl.includes('cloudflare.com/cdn-cgi/challenge-platform')) {
+        // 1. NEVER block: Cloudflare Turnstile, challenges & Captcha providers
+        const isVerification = reqUrl.includes('challenges.cloudflare.com') ||
+          reqUrl.includes('cloudflare.com/cdn-cgi/challenge-platform') ||
+          reqUrl.includes('recaptcha') ||
+          reqUrl.includes('google.com/recaptcha') ||
+          reqUrl.includes('gstatic.com/recaptcha') ||
+          reqUrl.includes('hcaptcha.com');
+
+        if (isVerification) {
+          trackerBytes += 500;
           await cdpSession.send('Fetch.continueRequest', { requestId }).catch(() => {});
           return;
         }
 
-        // 2. Block third-party ad iframes (replace with empty HTML)
+        // 1b. NEVER block: Main document requests
+        if (resType === 'document') {
+          trackerBytes += 1000;
+          await cdpSession.send('Fetch.continueRequest', { requestId }).catch(() => {});
+          return;
+        }
+
+        // 2. Block third-party ad iframes (replace with empty HTML) — but NEVER block captcha frames!
         if (resType === 'sub_frame' || resType === 'iframe') {
-          if (!reqUrl.includes('ouo.io') && !reqUrl.includes('ouo.press')) {
+          if (!reqUrl.includes('ouo.io') && !reqUrl.includes('ouo.press') && !isVerification) {
             await cdpSession.send('Fetch.fulfillRequest', {
               requestId,
               responseCode: 200,
@@ -534,19 +549,7 @@ async function expandOuo(shortlinkUrl, options = {}) {
           log(`[Step 2] "GET LINK" button is ready and x-token is populated! (Text: "${status.btnText}")`);
           break;
         } else {
-          // If button is active but x-token not yet populated, click button to trigger reCAPTCHA execute handler
-          if (i > 2 && i % 3 === 0) {
-            log(`[Step 2] "GET LINK" button active — clicking to trigger reCAPTCHA... (${i}s)`);
-            await page.evaluate(() => {
-              const btn = document.querySelector('#btn-main, #form-go button, button[type=submit]');
-              if (btn) {
-                btn.click();
-                btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-              }
-            }).catch(() => {});
-          } else {
-            log(`[Step 2] "GET LINK" button active, waiting for captcha x-token to populate... (${i}s)`);
-          }
+          log(`[Step 2] "GET LINK" button active, waiting for captcha x-token to populate... (${i}s)`);
         }
       }
       await new Promise(r => setTimeout(r, 1000));
@@ -612,16 +615,11 @@ async function expandOuo(shortlinkUrl, options = {}) {
     });
 
     await page.evaluate(() => {
-      // First try clicking the button to trigger onsubmit/handlers
       const btn = document.querySelector('#btn-main, button[type=submit], input[type=submit]');
+      const form = document.querySelector('#form-go, #form-captcha');
       if (btn) {
         btn.click();
-        btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-      }
-      // If form exists and has x-token, submit
-      const form = document.querySelector('#form-go, #form-captcha');
-      const xToken = document.querySelector('#x-token, input[name="x-token"]');
-      if (form && xToken && xToken.value) {
+      } else if (form) {
         form.submit();
       }
     });

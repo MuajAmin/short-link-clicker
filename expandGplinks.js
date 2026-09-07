@@ -842,13 +842,21 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     ];
 
     page.on('request', (req) => {
+      if (req.isInterceptResolutionHandled && req.isInterceptResolutionHandled()) return;
       const type = req.resourceType();
       const url = req.url().toLowerCase();
+
+      // 0. NEVER block: Main document navigation requests
+      if (type === 'document') {
+        allowedRequestsCount++;
+        req.continue().catch(() => {});
+        return;
+      }
 
       // 1. NEVER block: Cloudflare Turnstile & verification challenges
       if (url.includes('challenges.cloudflare.com') || url.includes('cloudflare.com/cdn-cgi/challenge-platform')) {
         allowedRequestsCount++;
-        req.continue();
+        req.continue().catch(() => {});
         return;
       }
 
@@ -958,21 +966,9 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       }
 
         allowedRequestsCount++;
-        req.continue();
+        req.continue().catch(() => {});
       });
     }
-
-    // Track navigation frames for early destination URL capture
-    let capturedDestinationUrl = null;
-    page.on('framenavigated', (frame) => {
-      if (frame === page.mainFrame()) {
-        const u = frame.url();
-        if (u && !u.includes('about:blank') && !u.includes('gplinks.co') && !u.includes('gplinks.com') && !u.includes('aquaguardservices.co.in') && !u.startsWith('chrome-error://')) {
-          capturedDestinationUrl = u;
-          log('Captured destination URL via frame navigation:', u);
-        }
-      }
-    });
 
     // Intercept rogue ad popups and close them gracefully
     browser.on('targetcreated', async (target) => {
@@ -1634,16 +1630,32 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     }).catch(() => {});
 
     let destinationUrl = null;
-    const phase3MaxWaitMs = isScrapingBrowser ? 55000 : 60000;
+    let capturedDestinationUrl = null;
+    const phase3MaxWaitMs = isScrapingBrowser ? 45000 : 60000;
     const phase3Start = Date.now();
 
     const isFinalUrl = (u) => {
-      if (!u || u.includes('about:blank') || u.startsWith('chrome-error://')) return false;
+      if (!u || u.includes('about:blank') || u.startsWith('chrome-error://') || u.startsWith('chrome://')) return false;
       if (u.includes('gplinks.co') || u.includes('gplinks.com')) return false;
       if (publisherOrigin && u.startsWith(publisherOrigin)) return false;
       if (u.includes('aquaguardservices.co.in')) return false;
+      // Reject any browser warming targets or search engines from being mistaken as destination
+      if (u.includes('news.ycombinator.com') || u.includes('wikipedia.org') || u.includes('google.com') || u.includes('youtube.com')) return false;
       return true;
     };
+
+    const phase3NavHandler = (frame) => {
+      try {
+        if (frame === page.mainFrame()) {
+          const u = frame.url();
+          if (isFinalUrl(u)) {
+            capturedDestinationUrl = u;
+            log('Phase 3: Captured destination URL via frame navigation:', u);
+          }
+        }
+      } catch (_) {}
+    };
+    page.on('framenavigated', phase3NavHandler);
 
     while (Date.now() - phase3Start < phase3MaxWaitMs) {
       if (capturedDestinationUrl) {
@@ -1753,6 +1765,8 @@ async function expandGplinks(shortlinkUrl, options = {}) {
 
       await new Promise(r => setTimeout(r, 1500));
     }
+
+    page.off('framenavigated', phase3NavHandler);
 
     if (!destinationUrl) {
       const finalCheck = page.url();

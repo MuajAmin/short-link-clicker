@@ -798,11 +798,19 @@ async function runSlot(slotId) {
             firstErr.message.includes('Turnstile solver failed') ||
             firstErr.message.includes('Publisher flow did not redirect') ||
             firstErr.message.includes('Cloudflare challenge page') ||
-            firstErr.message.includes('challenge-platform')
+            firstErr.message.includes('challenge-platform') ||
+            firstErr.message.includes('ERR_BLOCKED_BY_CLIENT') ||
+            firstErr.message.includes('Browser failed to connect') ||
+            firstErr.message.includes('Failed to resolve valid external destination URL from ouo') ||
+            firstErr.message.includes('got "https://ouo.io/')
           );
           if (isRetryable && isRunning && !isPaused) {
-            // If Turnstile failed on this account/IP, avoid retrying with the same account
-            if (firstErr.message.includes('Turnstile solver failed') || firstErr.message.includes('resolve_fail')) {
+            // If Turnstile, ouo, or connection failed on this account/IP, avoid retrying with the same account
+            if (firstErr.message.includes('Turnstile solver failed') ||
+                firstErr.message.includes('resolve_fail') ||
+                firstErr.message.includes('ERR_BLOCKED_BY_CLIENT') ||
+                firstErr.message.includes('Failed to resolve valid external destination URL from ouo') ||
+                firstErr.message.includes('got "https://ouo.io/')) {
               let badAccountId = expandContext.proxyDetails ? expandContext.proxyDetails.accountId : null;
               if (!badAccountId) {
                 const accMatch = firstErr.message.match(/Account #(\d+)/i);
@@ -814,7 +822,7 @@ async function runSlot(slotId) {
               }
               if (badAccountId && !failedAccountIds.includes(badAccountId)) {
                 failedAccountIds.push(badAccountId);
-                logWarning(`[Slot #${slotId}] Turnstile failed on Account #${badAccountId}. Rotating to fresh account for retry...`);
+                logWarning(`[Slot #${slotId}] Attempt failed on Account #${badAccountId}. Rotating to fresh account for retry...`);
               }
             }
             logWarning(`[Slot #${slotId}] Attempt failed on ${currentLink} (${firstErr.message}). Retrying once with fresh session in 5s...`);
