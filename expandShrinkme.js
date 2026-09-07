@@ -457,6 +457,7 @@ async function _expandShrinkmeOnce(shortlinkUrl, options = {}, attempt = 1) {
 
   // Initialize Referrer Session (Organic entry on first hop, carries forward across hops)
   const referrerSession = new ReferrerSession(shortlinkUrl);
+  const cookieJar = new CookieJar();
 
   // Step 1: Initial GET to ShrinkMe
   log(`[Step 1] Navigating to initial shortlink: ${shortlinkUrl}`);

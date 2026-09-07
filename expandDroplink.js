@@ -421,6 +421,7 @@ async function expandDroplink(shortlinkUrl, options = {}) {
 
   // Initialize Referrer Session (Organic entry on first hop, carries forward across hops)
   const referrerSession = new ReferrerSession(shortlinkUrl);
+  const cookieJar = new CookieJar();
 
   // Step 1: Initial GET to shortlink (Droplink)
   log(`[Step 1] Navigating to initial shortlink: ${shortlinkUrl}`);
