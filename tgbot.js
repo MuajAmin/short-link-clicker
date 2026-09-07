@@ -846,19 +846,15 @@ ${statusIcon} <b>Status:</b> <code>${statusText}</code>  •  <b>Attempt:</b> <c
       await bdPool.checkAllAccountBalances();
       const statusList = bdPool.getAccountHealthStatus();
 
-      const FREE_TIER_TOTAL = 5000; // Bright Data free tier = 5,000 credits
-
       let totalBalance = 0;
       let totalPendingCosts = 0;
-      let totalCreditsRemaining = 0;
       let trackedAccounts = 0;
 
       // ── Build per-account cards ──
       const accountCards = statusList.map((acc) => {
         const healthDot = acc.isHealthy ? '🟢' : '🔴';
         const statusTag = acc.isHealthy ? 'LIVE' : `FAILOVER (${acc.cooldownMinutesRemaining}m)`;
-        const failLine = acc.failReason ? `
-   ⚠️ <i>${acc.failReason}</i>` : '';
+        const failLine = acc.failReason ? `\n   ⚠️ <i>${acc.failReason}</i>` : '';
 
         // No API token → no data
         if (acc.balance === null) {
@@ -868,35 +864,21 @@ ${statusIcon} <b>Status:</b> <code>${statusText}</code>  •  <b>Attempt:</b> <c
 
         trackedAccounts++;
         totalBalance += acc.balance;
-        if (typeof acc.pendingCosts === 'number') {
-          totalPendingCosts += acc.pendingCosts;
-        }
+        const pending = typeof acc.pendingCosts === 'number' ? acc.pendingCosts : 0;
+        totalPendingCosts += pending;
 
-        // ── Free Credits from API ──
-        const apiCredits = (acc.credit !== null && typeof acc.credit === 'number')
-          ? Math.round(acc.credit)
-          : null;
-        const creditsUsed = apiCredits !== null ? Math.max(0, FREE_TIER_TOTAL - apiCredits) : 0;
-        const creditPct = apiCredits !== null ? Math.min(100, (apiCredits / FREE_TIER_TOTAL) * 100) : 0;
-        const creditBar = apiCredits !== null ? getProgressBar(creditPct, 10) : '';
+        const netAvailable = acc.balance - pending;
+        const netDot = netAvailable > 2 ? '🟢' : netAvailable > 0 ? '🟡' : '🔴';
+        const netDisplay = netAvailable >= 0 ? `$${netAvailable.toFixed(2)}` : `-$${Math.abs(netAvailable).toFixed(2)}`;
 
-        if (apiCredits !== null) {
-          totalCreditsRemaining += apiCredits;
-        }
-
-        // ── Credit display ──
-        const creditBlock = apiCredits !== null
-          ? `
-
-   🎫 <b>Free Credits</b>
-   ${creditBar}  <code>${formatNumber(apiCredits)}</code> / <code>${formatNumber(FREE_TIER_TOTAL)}</code>
-   <i>Used ${formatNumber(creditsUsed)}  ·  ${creditPct.toFixed(0)}% remaining</i>`
+        // ── Promotional / Granted Credit (if any) ──
+        const creditBlock = (typeof acc.credit === 'number' && acc.credit > 0)
+          ? `\n   🎁 <b>Granted Credit:</b>  <code>$${acc.credit.toFixed(2)}</code>`
           : '';
 
         // ── Pending costs display ──
-        const pendingLine = (typeof acc.pendingCosts === 'number' && acc.pendingCosts > 0)
-          ? `
-   ⏳ <b>Pending:</b>  <code>$${acc.pendingCosts.toFixed(2)}</code>` : '';
+        const pendingLine = pending > 0
+          ? `\n   ⏳ <b>Pending Usage:</b>  <code>$${pending.toFixed(2)}</code>` : '';
 
         // ── Per-zone cost breakdown (this month) ──
         let zoneCostBlock = '';
@@ -905,28 +887,24 @@ ${statusIcon} <b>Status:</b> <code>${statusText}</code>  •  <b>Attempt:</b> <c
             const icon = z.zone.includes('browser') ? '🌐' : '🔌';
             return `   ${icon} <code>${z.zone}</code>:  <code>$${z.cost.toFixed(2)}</code>`;
           }).join('\n');
-          zoneCostBlock = `
-
-   📋 <b>This Month Cost</b>
-${zoneLines}`;
+          zoneCostBlock = `\n\n   📋 <b>This Month Cost</b>\n${zoneLines}`;
         }
 
         return `${healthDot} <b>${acc.name}</b>  ·  <code>${statusTag}</code>${failLine}
 
-   💵 <b>Balance:</b>  <code>$${acc.balance.toFixed(2)}</code>${pendingLine}${zoneCostBlock}${creditBlock}`;
+   💵 <b>Prepaid Balance:</b>  <code>$${acc.balance.toFixed(2)}</code>${pendingLine}
+   ${netDot} <b>Net Available:</b>  <code>${netDisplay}</code>${creditBlock}${zoneCostBlock}`;
       }).join('\n\n─────────────────────\n\n');
 
       // ── Total Summary ──
-      const totalCreditsPool = trackedAccounts * FREE_TIER_TOTAL;
-      const totalCreditsUsed = Math.max(0, totalCreditsPool - totalCreditsRemaining);
-      const overallCreditPct = totalCreditsPool > 0 ? Math.min(100, (totalCreditsRemaining / totalCreditsPool) * 100) : 0;
-      const overallBar = getProgressBar(overallCreditPct, 15);
+      const totalNetAvailable = totalBalance - totalPendingCosts;
+      const netPct = totalBalance > 0 ? Math.max(0, Math.min(100, (totalNetAvailable / totalBalance) * 100)) : 0;
+      const overallBar = getProgressBar(netPct, 12);
 
-      const healthIcon = overallCreditPct > 50 ? '🟢' : overallCreditPct > 20 ? '🟡' : '🔴';
-      const healthLabel = overallCreditPct > 50 ? 'HEALTHY' : overallCreditPct > 20 ? 'LOW' : 'CRITICAL';
+      const healthIcon = totalNetAvailable > 8 ? '🟢' : totalNetAvailable > 2 ? '🟡' : '🔴';
+      const healthLabel = totalNetAvailable > 8 ? 'HEALTHY' : totalNetAvailable > 2 ? 'LOW FUNDS' : 'CRITICAL';
 
-      const pendingSummary = totalPendingCosts > 0 ? `
- ⏳  Pending Costs:  <code>$${totalPendingCosts.toFixed(2)}</code>` : '';
+      const pendingSummary = totalPendingCosts > 0 ? `\n ⏳  Total Pending Costs:  <code>$${totalPendingCosts.toFixed(2)}</code>` : '';
 
       const summaryBlock = trackedAccounts > 0 ? `
 
@@ -936,8 +914,8 @@ ${zoneLines}`;
 ${overallBar}  ${healthIcon} <code>${healthLabel}</code>
 
  💵  Total Balance:  <code>$${totalBalance.toFixed(2)}</code>${pendingSummary}
- 🎫  Credits:  <code>${formatNumber(totalCreditsRemaining)}</code> / <code>${formatNumber(totalCreditsPool)}</code> remaining
- 🔥  Used:  <code>${formatNumber(totalCreditsUsed)}</code> credits` : '';
+ 💎  Net Available Funds:  <code>$${totalNetAvailable.toFixed(2)}</code>
+ 📈  Fund Health:  <code>${netPct.toFixed(0)}% remaining</code>` : '';
 
       return `💳 <b>BRIGHT DATA — ACCOUNT POOL</b>
 ━━━━━━━━━━━━━━━━━━━━
