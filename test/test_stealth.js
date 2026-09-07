@@ -193,6 +193,93 @@ async function runAll() {
     assert.strictEqual(fakeNavigator.hardwareConcurrency, evalArg.hardwareConcurrency);
   });
 
+  await asyncTest('DOM Stealth Hardening: Plugins, WebGL, makeNative cloaking, WebRTC & window.chrome', async () => {
+    let evalFn = null;
+    let evalArg = null;
+    const mockPage = {
+      setUserAgent: async () => {},
+      evaluateOnNewDocument: async (fn, arg) => {
+        evalFn = fn;
+        evalArg = arg;
+      }
+    };
+
+    const config = await applyBrowserStealth(mockPage);
+    assert.ok(typeof evalFn === 'function');
+
+    // Simulate browser context
+    class MockNavigatorProto {}
+    const mockNavigator = new MockNavigatorProto();
+    const fakeWindow = {
+      Navigator: { prototype: MockNavigatorProto.prototype },
+      screen: {},
+      Headers: { prototype: {} },
+      XMLHttpRequest: { prototype: {} },
+      WebGLRenderingContext: {
+        prototype: {
+          getParameter: function (p) { return 'llvmpipe'; },
+          getExtension: function (n) { return null; }
+        }
+      },
+      RTCPeerConnection: class RTCPeerConnection {
+        createDataChannel() { return {}; }
+        addEventListener(type, cb) { this._cb = cb; }
+      },
+      Notification: { permission: 'default' },
+      permissions: {
+        query: async (p) => ({ state: 'prompt' })
+      }
+    };
+    fakeWindow.navigator = mockNavigator;
+    mockNavigator.permissions = fakeWindow.permissions;
+
+    const runInContext = new Function('window', 'navigator', 'cfg', `(${evalFn.toString()})(cfg)`);
+    runInContext(fakeWindow, mockNavigator, evalArg);
+
+    // 1. Check navigator.webdriver is NOT an own property and returns false
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(mockNavigator, 'webdriver'), false, 'Must not be own property');
+    assert.strictEqual(mockNavigator.webdriver, false, 'Must return false');
+
+    // 2. Check PluginArray emulation
+    assert.ok(mockNavigator.plugins, 'plugins must be defined');
+    assert.ok(mockNavigator.plugins.length >= 3, 'Must have at least 3 default plugins');
+    assert.ok(typeof mockNavigator.plugins.namedItem === 'function', 'namedItem must be a function');
+    assert.ok(typeof mockNavigator.plugins.item === 'function', 'item must be a function');
+    assert.ok(typeof mockNavigator.plugins.refresh === 'function', 'refresh must be a function');
+    const pdfPlugin = mockNavigator.plugins.namedItem('PDF Viewer');
+    assert.ok(pdfPlugin, 'Must resolve PDF Viewer via namedItem');
+    assert.strictEqual(pdfPlugin.name, 'PDF Viewer');
+    assert.strictEqual(mockNavigator.plugins.item(0).name, 'PDF Viewer');
+
+    // 3. Check makeNative cloaking on functions
+    const namedItemStr = Function.prototype.toString.call(mockNavigator.plugins.namedItem);
+    assert.ok(namedItemStr.includes('[native code]'), 'Function toString must report native code: ' + namedItemStr);
+    assert.ok(!namedItemStr.includes('function ('), 'Must not leak JS wrapper body');
+
+    // 4. Check WebGL spoofing (matches platform GPU, hides llvmpipe)
+    const gl = new fakeWindow.WebGLRenderingContext.prototype.constructor();
+    const vendor = fakeWindow.WebGLRenderingContext.prototype.getParameter(0x9245);
+    const renderer = fakeWindow.WebGLRenderingContext.prototype.getParameter(0x9246);
+    assert.notStrictEqual(renderer, 'llvmpipe', 'Must not leak llvmpipe');
+    assert.ok(vendor.includes('Google Inc.'), 'Vendor must be spoofed: ' + vendor);
+    assert.ok(renderer.includes('ANGLE'), 'Renderer must be spoofed: ' + renderer);
+
+    // 5. Check window.chrome emulation
+    assert.ok(fakeWindow.chrome, 'window.chrome must exist');
+    assert.ok(fakeWindow.chrome.runtime, 'window.chrome.runtime must exist');
+    assert.ok(typeof fakeWindow.chrome.csi === 'function', 'window.chrome.csi must be a function');
+    assert.ok(typeof fakeWindow.chrome.loadTimes === 'function', 'window.chrome.loadTimes must be a function');
+    const loadTimes = fakeWindow.chrome.loadTimes();
+    assert.ok(loadTimes.requestTime > 0, 'loadTimes must return realistic timestamps');
+
+    // 6. Check WebRTC is intact and not set to undefined
+    assert.ok(fakeWindow.RTCPeerConnection !== undefined, 'RTCPeerConnection must remain defined');
+
+    // 7. Check Permissions API alignment
+    const perm = await mockNavigator.permissions.query({ name: 'notifications' });
+    assert.strictEqual(perm.state, 'prompt', 'Notification permission must align with Notification.permission');
+  });
+
   test('Randomizes screen resolutions, viewports, and device memory across sessions', () => {
     assert.ok(SCREEN_RESOLUTIONS.length >= 6, 'Must have at least 6 standard desktop screen resolutions');
     const seenWidths = new Set();

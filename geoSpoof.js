@@ -5,6 +5,7 @@
  * - Timezone matching for CDP Emulation and Date/Intl DOM objects
  * - Locale and Language matching for CDP and navigator.languages
  * - Accept-Language HTTP headers tailored per country
+ * - Native Function toString cloaking for all injected DOM overrides
  */
 
 'use strict';
@@ -96,7 +97,7 @@ function getHttpGeoHeaders(countryCode) {
 async function applyBrowserGeoSpoof(page, cdpSession, countryCode) {
   const geo = getGeoData(countryCode);
 
-  // 1. CDP-level native V8 overrides (most comprehensive)
+  // 1. CDP-level native V8 overrides (most comprehensive & leak-free)
   if (cdpSession) {
     try {
       await cdpSession.send('Emulation.setTimezoneOverride', { timezoneId: geo.timezone });
@@ -106,32 +107,59 @@ async function applyBrowserGeoSpoof(page, cdpSession, countryCode) {
     } catch (_) {}
   }
 
-  // 2. DOM-level evaluateOnNewDocument overrides (guaranteed fallback for page context)
+  // 2. DOM-level evaluateOnNewDocument overrides (cloaked with makeNative)
   if (page && typeof page.evaluateOnNewDocument === 'function') {
     try {
       await page.evaluateOnNewDocument((geoConfig) => {
         try {
+          function makeNative(fn, name) {
+            const funcName = name || fn.name || '';
+            const str = `function ${funcName}() { [native code] }`;
+            try {
+              Object.defineProperty(fn, 'name', { value: funcName, configurable: true });
+            } catch (_) {}
+            try {
+              Object.defineProperty(fn, 'toString', {
+                value: function () { return str; },
+                writable: true,
+                configurable: true
+              });
+              Object.defineProperty(fn.toString, 'toString', {
+                value: function () { return 'function toString() { [native code] }'; },
+                writable: true,
+                configurable: true
+              });
+            } catch (_) {}
+            return fn;
+          }
+
           // Override navigator.language and navigator.languages
-          Object.defineProperty(navigator, 'language', {
-            get: () => geoConfig.locale,
+          const targetProto = (window.Navigator && window.Navigator.prototype) || navigator;
+          Object.defineProperty(targetProto, 'language', {
+            get: makeNative(function language() { return geoConfig.locale; }, 'get language'),
             configurable: true
           });
-          Object.defineProperty(navigator, 'languages', {
-            get: () => Object.freeze([...geoConfig.languages]),
+          Object.defineProperty(targetProto, 'languages', {
+            get: makeNative(function languages() { return Object.freeze([...geoConfig.languages]); }, 'get languages'),
             configurable: true
           });
 
           // Ensure Intl.DateTimeFormat reports the spoofed timezone if not set by CDP
           const origDateTimeFormat = Intl.DateTimeFormat;
-          Intl.DateTimeFormat = function (locales, options) {
+          const fakeDateTimeFormat = makeNative(function DateTimeFormat(locales, options) {
             const opts = Object.assign({}, options);
             if (!opts.timeZone) {
               opts.timeZone = geoConfig.timezone;
             }
             return new origDateTimeFormat(locales || geoConfig.locale, opts);
-          };
-          Intl.DateTimeFormat.prototype = origDateTimeFormat.prototype;
-          Intl.DateTimeFormat.supportedLocalesOf = origDateTimeFormat.supportedLocalesOf;
+          }, 'DateTimeFormat');
+
+          fakeDateTimeFormat.prototype = origDateTimeFormat.prototype;
+          fakeDateTimeFormat.supportedLocalesOf = makeNative(function supportedLocalesOf() {
+            return origDateTimeFormat.supportedLocalesOf.apply(origDateTimeFormat, arguments);
+          }, 'supportedLocalesOf');
+
+          Intl.DateTimeFormat = fakeDateTimeFormat;
         } catch (_) {}
       }, geo);
     } catch (_) {}

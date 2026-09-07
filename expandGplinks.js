@@ -337,11 +337,9 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       '--disable-sync',                   // No account sync traffic
       '--mute-audio',                     // No audio decoding/buffering
       '--disable-domain-reliability',     // No telemetry
-      // ── Anti-Detection: WebRTC STUN Leak Protection ──
-      '--disable-webrtc',
-      '--disable-webrtc-hw-encoding',
-      '--disable-webrtc-hw-decoding',
-      '--disable-webrtc-encryption',
+      // ── Anti-Detection: WebRTC STUN Leak Protection (Safe Policy) ──
+      '--force-webrtc-ip-handling-policy=default_public_interface_only',
+      '--webrtc-ip-handling-policy=default_public_interface_only',
       '--enforce-webrtc-ip-permission-check',
       // ── Anti-Detection: Dynamic screen & window size ──
       `--window-size=${sessionUa.screen?.width || 1366},${sessionUa.screen?.height || 768}`,
@@ -409,8 +407,19 @@ async function expandGplinks(shortlinkUrl, options = {}) {
         await applyBrowserGeoSpoof(page, cdpClient, sessionCountry);
         await applyBrowserStealth(page, sessionUa, cdpClient);
 
-        // Inject anti ad-blocker detection scripts BEFORE any page loads
+        // Inject anti ad-blocker detection scripts BEFORE any page loads (with native cloaking)
         await page.evaluateOnNewDocument(() => {
+          function makeNative(fn, name) {
+            const funcName = name || fn.name || '';
+            const str = `function ${funcName}() { [native code] }`;
+            try { Object.defineProperty(fn, 'name', { value: funcName, configurable: true }); } catch (_) {}
+            try {
+              Object.defineProperty(fn, 'toString', { value: function () { return str; }, writable: true, configurable: true });
+              Object.defineProperty(fn.toString, 'toString', { value: function () { return 'function toString() { [native code] }'; }, writable: true, configurable: true });
+            } catch (_) {}
+            return fn;
+          }
+
           Object.defineProperty(window, 'adsbygoogle', {
             value: { loaded: true, push() { return this; }, length: 1 },
             writable: true, configurable: true
@@ -439,14 +448,20 @@ async function expandGplinks(shortlinkUrl, options = {}) {
           const origOH = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight');
           if (origOH && origOH.get) {
             Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
-              get() { const r = origOH.get.call(this); return (r === 0 && isAdElement(this)) ? 250 : r; },
+              get: makeNative(function offsetHeight() {
+                const r = origOH.get.call(this);
+                return (r === 0 && isAdElement(this)) ? 250 : r;
+              }, 'get offsetHeight'),
               configurable: true
             });
           }
           const origOW = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth');
           if (origOW && origOW.get) {
             Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
-              get() { const r = origOW.get.call(this); return (r === 0 && isAdElement(this)) ? 728 : r; },
+              get: makeNative(function offsetWidth() {
+                const r = origOW.get.call(this);
+                return (r === 0 && isAdElement(this)) ? 728 : r;
+              }, 'get offsetWidth'),
               configurable: true
             });
           }

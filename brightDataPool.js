@@ -836,13 +836,13 @@ function resetAllHealth() {
 }
 
 /**
- * Fast connectivity and health test for a proxy candidate (1.5s default timeout)
+ * Fast connectivity and health test for a proxy candidate (5s default timeout for residential routing)
  * Queries lumtest.com/myip.json via proxy
  * @param {object} proxy - { host, port, username, password }
- * @param {number} [timeoutMs=1500]
+ * @param {number} [timeoutMs=5000]
  * @returns {Promise<{ alive: boolean, data?: object, error?: string, latencyMs?: number, isSuspended?: boolean }>}
  */
-function validateProxy(proxy, timeoutMs = 1500) {
+function validateProxy(proxy, timeoutMs = 5000) {
   if (!proxy || !proxy.host || !proxy.port) {
     return Promise.resolve({ alive: false, error: 'Invalid proxy configuration' });
   }
@@ -900,10 +900,10 @@ function validateProxy(proxy, timeoutMs = 1500) {
  * @param {number|string} [slotId=null]
  * @param {number[]} [excludeAccountIds=[]]
  * @param {number} [maxAttempts=3]
- * @param {number} [timeoutMs=1500]
+ * @param {number} [timeoutMs=4500]
  * @returns {Promise<object|null>} Validated proxy config or null
  */
-async function getValidatedProxyConfig(targetCountry = null, slotId = null, excludeAccountIds = [], maxAttempts = 3, timeoutMs = 1500) {
+async function getValidatedProxyConfig(targetCountry = null, slotId = null, excludeAccountIds = [], maxAttempts = 3, timeoutMs = 4500) {
   const currentExcludes = [...(Array.isArray(excludeAccountIds) ? excludeAccountIds : [excludeAccountIds])];
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -946,10 +946,19 @@ async function getValidatedProxyConfig(targetCountry = null, slotId = null, excl
     // Invalidate stale cache on failure
     proxyValidationCache.delete(cacheKey);
 
-    // Proxy failed pre-flight: auto-failover immediately
+    // Proxy failed pre-flight: check if hard error (407 / suspended) or soft latency timeout
     if (config.accountId) {
-      console.warn(`[bdPool] ⚠️ Pre-flight proxy check failed for Account #${config.accountId} (${config.accountName}) [attempt ${attempt}/${maxAttempts}]: ${testResult.error}. Auto-failing over...`);
-      markAccountFailed(config.accountId, `Pre-flight health check failed: ${testResult.error}`);
+      const isHardError = testResult.isSuspended || testResult.statusCode === 407;
+      if (isHardError) {
+        console.warn(`[bdPool] ⚠️ Pre-flight hard failure for Account #${config.accountId} (${config.accountName}): ${testResult.error}. Locking account...`);
+        markAccountFailed(config.accountId, `Pre-flight hard failure: ${testResult.error}`);
+      } else {
+        console.warn(`[bdPool] ⚠️ Pre-flight slow/unresponsive for Account #${config.accountId} (${config.accountName}) [attempt ${attempt}/${maxAttempts}]: ${testResult.error}. Failing over...`);
+        // If it failed consecutively at max attempts, mark as cooldown
+        if (attempt >= maxAttempts) {
+          markAccountFailed(config.accountId, `Pre-flight timed out repeatedly: ${testResult.error}`);
+        }
+      }
       currentExcludes.push(config.accountId);
     }
   }

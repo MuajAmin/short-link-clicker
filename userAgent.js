@@ -5,7 +5,13 @@
  * - Realistically weighted OS platforms (Windows, macOS, Linux)
  * - Modern Chrome versions (128-133)
  * - Client Hints (Sec-Ch-Ua, Sec-Ch-Ua-Platform, Sec-Ch-Ua-Mobile)
- * - Anti-leak DOM patches (WebRTC nullification, navigator.webdriver, navigator.platform)
+ * - Platform-aligned WebGL Vendor & Renderer spoofing (NVIDIA/Apple/Intel)
+ * - Prototype-compliant PluginArray & MimeTypeArray emulation (namedItem, item)
+ * - Clean navigator.webdriver removal (no own-property telltales)
+ * - window.chrome runtime, csi, loadTimes emulation
+ * - Native Function toString cloaking (makeNative)
+ * - Safe WebRTC IP leak filtering without destroying constructors
+ * - In-page response header shield (anti-brd proxy inspection)
  */
 
 'use strict';
@@ -27,6 +33,39 @@ const PLATFORMS = [
   // 5% Linux
   { os: 'X11; Linux x86_64', platform: 'Linux x86_64', secChUaPlatform: '"Linux"', weight: 5 }
 ];
+
+const WEBGL_PROFILES = {
+  Win32: [
+    {
+      vendor: 'Google Inc. (NVIDIA)',
+      renderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)'
+    },
+    {
+      vendor: 'Google Inc. (NVIDIA)',
+      renderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_0 ps_5_0, D3D11)'
+    },
+    {
+      vendor: 'Google Inc. (Intel)',
+      renderer: 'ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)'
+    }
+  ],
+  MacIntel: [
+    {
+      vendor: 'Google Inc. (Apple)',
+      renderer: 'ANGLE (Apple, Apple M1 Pro, OpenGL 4.1)'
+    },
+    {
+      vendor: 'Google Inc. (Apple)',
+      renderer: 'ANGLE (Apple, Apple M2, OpenGL 4.1)'
+    }
+  ],
+  'Linux x86_64': [
+    {
+      vendor: 'Google Inc. (Intel)',
+      renderer: 'ANGLE (Intel, Mesa Intel(R) UHD Graphics 620 (KBL GT2), OpenGL 4.6)'
+    }
+  ]
+};
 
 const HARDWARE_CONCURRENCY_OPTIONS = [4, 8, 12, 16];
 // Realistically weighted: 25% 4GB, 50% 8GB, 25% 16GB
@@ -126,6 +165,9 @@ function getRandomChromeUA() {
   const userAgent = `Mozilla/5.0 (${p.os}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${version.full} Safari/537.36`;
   const secChUa = `"Google Chrome";v="${version.major}", "Chromium";v="${version.major}", "Not_A Brand";v="24"`;
 
+  const webglList = WEBGL_PROFILES[p.platform] || WEBGL_PROFILES.Win32;
+  const webgl = webglList[Math.floor(Math.random() * webglList.length)];
+
   return {
     userAgent,
     majorVersion: version.major,
@@ -138,12 +180,13 @@ function getRandomChromeUA() {
     hardwareConcurrency,
     deviceMemory,
     screen: res.screen,
-    viewport
+    viewport,
+    webgl
   };
 }
 
 /**
- * Apply stealth patches (WebRTC nullification, UA, platform, screen/viewport, webdriver override) to a Puppeteer page
+ * Apply stealth patches (WebRTC leak protection, UA, platform, screen/viewport, webdriver override, WebGL, plugins) to a Puppeteer page
  * @param {object} page - Puppeteer Page instance
  * @param {object} [uaConfig] - Optional UA configuration (generated if omitted)
  * @param {object} [cdpSession] - Optional CDP session for device metric emulation
@@ -194,86 +237,353 @@ async function applyBrowserStealth(page, uaConfig = null, cdpSession = null) {
     try {
       await page.evaluateOnNewDocument((cfg) => {
         try {
-          // 1. WebRTC Leak Nullification (STUN Real IP Protection)
-          Object.defineProperty(window, 'RTCPeerConnection', { value: undefined, writable: false, configurable: true });
-          Object.defineProperty(window, 'webkitRTCPeerConnection', { value: undefined, writable: false, configurable: true });
-          Object.defineProperty(window, 'mozRTCPeerConnection', { value: undefined, writable: false, configurable: true });
-          Object.defineProperty(window, 'RTCSessionDescription', { value: undefined, writable: false, configurable: true });
-          Object.defineProperty(window, 'RTCIceCandidate', { value: undefined, writable: false, configurable: true });
+          // ── Helper: Cloak Functions to pass Function.prototype.toString inspection ──
+          const origFnToString = Function.prototype.toString;
+          const nativeFunctionsMap = new WeakMap();
 
-          if (navigator.mediaDevices) {
-            Object.defineProperty(navigator, 'mediaDevices', {
-              value: {
-                getUserMedia: () => Promise.reject(new DOMException('Permission denied', 'NotAllowedError')),
-                enumerateDevices: () => Promise.resolve([]),
-                getDisplayMedia: () => Promise.reject(new DOMException('Permission denied', 'NotAllowedError')),
-                addEventListener: () => {},
-                removeEventListener: () => {}
-              },
-              writable: false,
-              configurable: true
-            });
+          function makeNative(fn, name) {
+            const funcName = name || fn.name || '';
+            try {
+              Object.defineProperty(fn, 'name', { value: funcName, configurable: true });
+            } catch (_) {}
+            nativeFunctionsMap.set(fn, `function ${funcName}() { [native code] }`);
+            return fn;
           }
 
-          // 2. WebDriver Patch (Remove automation flag)
-          Object.defineProperty(navigator, 'webdriver', {
-            get: () => undefined,
-            configurable: true
-          });
           try {
-            delete Object.getPrototypeOf(navigator).webdriver;
+            Function.prototype.toString = function toString() {
+              if (nativeFunctionsMap.has(this)) {
+                return nativeFunctionsMap.get(this);
+              }
+              return origFnToString.call(this);
+            };
+            nativeFunctionsMap.set(Function.prototype.toString, 'function toString() { [native code] }');
           } catch (_) {}
 
-          // 3. Platform Alignment (Prevents Linux VPS detection when spoofing Windows/macOS)
-          Object.defineProperty(navigator, 'platform', {
-            get: () => cfg.platform,
-            configurable: true
-          });
+          // ── 1. Clean WebDriver Patch (Prototype level, no own-property flag) ──
+          try {
+            if (Object.prototype.hasOwnProperty.call(navigator, 'webdriver')) {
+              delete navigator.webdriver;
+            }
+            if (window.Navigator && window.Navigator.prototype) {
+              Object.defineProperty(window.Navigator.prototype, 'webdriver', {
+                get: makeNative(function webdriver() { return false; }, 'get webdriver'),
+                configurable: true,
+                enumerable: true
+              });
+            }
+          } catch (_) {}
 
-          // 4. Hardware Concurrency & Memory
-          Object.defineProperty(navigator, 'hardwareConcurrency', {
-            get: () => cfg.hardwareConcurrency || 8,
-            configurable: true
-          });
-          Object.defineProperty(navigator, 'deviceMemory', {
-            get: () => cfg.deviceMemory || 8,
-            configurable: true
-          });
+          // Remove known CDP / Automation DOM artifacts
+          try {
+            const cdpVars = [
+              'cdc_adoQpoasnfa76pfcZLmcfl_Array',
+              'cdc_adoQpoasnfa76pfcZLmcfl_Promise',
+              'cdc_adoQpoasnfa76pfcZLmcfl_Symbol'
+            ];
+            for (const v of cdpVars) {
+              delete window[v];
+              delete document[v];
+            }
+          } catch (_) {}
 
-          // 4b. Screen Resolution & Viewport Metrics
+          // ── 2. Platform Alignment ──
+          try {
+            if (window.Navigator && window.Navigator.prototype) {
+              Object.defineProperty(window.Navigator.prototype, 'platform', {
+                get: makeNative(function platform() { return cfg.platform || 'Win32'; }, 'get platform'),
+                configurable: true
+              });
+            } else {
+              Object.defineProperty(navigator, 'platform', {
+                get: makeNative(function platform() { return cfg.platform || 'Win32'; }, 'get platform'),
+                configurable: true
+              });
+            }
+          } catch (_) {}
+
+          // ── 3. Hardware Concurrency & Memory ──
+          try {
+            const hwConcurrency = cfg.hardwareConcurrency || 8;
+            const devMemory = cfg.deviceMemory || 8;
+            if (window.Navigator && window.Navigator.prototype) {
+              Object.defineProperty(window.Navigator.prototype, 'hardwareConcurrency', {
+                get: makeNative(function hardwareConcurrency() { return hwConcurrency; }, 'get hardwareConcurrency'),
+                configurable: true
+              });
+              Object.defineProperty(window.Navigator.prototype, 'deviceMemory', {
+                get: makeNative(function deviceMemory() { return devMemory; }, 'get deviceMemory'),
+                configurable: true
+              });
+            } else {
+              Object.defineProperty(navigator, 'hardwareConcurrency', {
+                get: makeNative(function hardwareConcurrency() { return hwConcurrency; }, 'get hardwareConcurrency'),
+                configurable: true
+              });
+              Object.defineProperty(navigator, 'deviceMemory', {
+                get: makeNative(function deviceMemory() { return devMemory; }, 'get deviceMemory'),
+                configurable: true
+              });
+            }
+          } catch (_) {}
+
+          // ── 4. Screen Resolution & Viewport Metrics ──
           if (cfg.screen && cfg.viewport) {
             const sc = cfg.screen;
             const vp = cfg.viewport;
             try {
-              Object.defineProperty(window.screen, 'width', { get: () => sc.width, configurable: true });
-              Object.defineProperty(window.screen, 'height', { get: () => sc.height, configurable: true });
-              Object.defineProperty(window.screen, 'availWidth', { get: () => sc.availWidth, configurable: true });
-              Object.defineProperty(window.screen, 'availHeight', { get: () => sc.availHeight, configurable: true });
-              Object.defineProperty(window.screen, 'colorDepth', { get: () => sc.colorDepth || 24, configurable: true });
-              Object.defineProperty(window.screen, 'pixelDepth', { get: () => sc.pixelDepth || 24, configurable: true });
+              Object.defineProperty(window.screen, 'width', { get: makeNative(() => sc.width, 'get width'), configurable: true });
+              Object.defineProperty(window.screen, 'height', { get: makeNative(() => sc.height, 'get height'), configurable: true });
+              Object.defineProperty(window.screen, 'availWidth', { get: makeNative(() => sc.availWidth, 'get availWidth'), configurable: true });
+              Object.defineProperty(window.screen, 'availHeight', { get: makeNative(() => sc.availHeight, 'get availHeight'), configurable: true });
+              Object.defineProperty(window.screen, 'colorDepth', { get: makeNative(() => sc.colorDepth || 24, 'get colorDepth'), configurable: true });
+              Object.defineProperty(window.screen, 'pixelDepth', { get: makeNative(() => sc.pixelDepth || 24, 'get pixelDepth'), configurable: true });
 
-              Object.defineProperty(window, 'devicePixelRatio', { get: () => vp.deviceScaleFactor || 1, configurable: true });
-              Object.defineProperty(window, 'innerWidth', { get: () => vp.width, configurable: true });
-              Object.defineProperty(window, 'innerHeight', { get: () => vp.height, configurable: true });
-              Object.defineProperty(window, 'outerWidth', { get: () => sc.width, configurable: true });
-              Object.defineProperty(window, 'outerHeight', { get: () => sc.availHeight, configurable: true });
+              Object.defineProperty(window, 'devicePixelRatio', { get: makeNative(() => vp.deviceScaleFactor || 1, 'get devicePixelRatio'), configurable: true });
+              Object.defineProperty(window, 'innerWidth', { get: makeNative(() => vp.width, 'get innerWidth'), configurable: true });
+              Object.defineProperty(window, 'innerHeight', { get: makeNative(() => vp.height, 'get innerHeight'), configurable: true });
+              Object.defineProperty(window, 'outerWidth', { get: makeNative(() => sc.width, 'get outerWidth'), configurable: true });
+              Object.defineProperty(window, 'outerHeight', { get: makeNative(() => sc.availHeight, 'get outerHeight'), configurable: true });
             } catch (_) {}
           }
 
-          // 5. Plugin Array Mocking (Prevent 0-plugin headless detection)
-          if (!navigator.plugins || navigator.plugins.length === 0) {
-            const fakePlugins = [
-              { name: 'PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
-              { name: 'Chrome PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
-              { name: 'Chromium PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format' }
+          // ── 5. Genuine PluginArray & MimeTypeArray Emulation (with namedItem, item, refresh) ──
+          try {
+            const rawPlugins = [
+              {
+                name: 'PDF Viewer',
+                filename: 'internal-pdf-viewer',
+                description: 'Portable Document Format',
+                mimeTypes: [{ type: 'application/pdf', suffixes: 'pdf', description: 'Portable Document Format' }]
+              },
+              {
+                name: 'Chrome PDF Viewer',
+                filename: 'internal-pdf-viewer',
+                description: 'Portable Document Format',
+                mimeTypes: [{ type: 'application/pdf', suffixes: 'pdf', description: 'Portable Document Format' }]
+              },
+              {
+                name: 'Chromium PDF Viewer',
+                filename: 'internal-pdf-viewer',
+                description: 'Portable Document Format',
+                mimeTypes: [{ type: 'application/pdf', suffixes: 'pdf', description: 'Portable Document Format' }]
+              },
+              {
+                name: 'Microsoft Edge PDF Viewer',
+                filename: 'internal-pdf-viewer',
+                description: 'Portable Document Format',
+                mimeTypes: [{ type: 'application/pdf', suffixes: 'pdf', description: 'Portable Document Format' }]
+              },
+              {
+                name: 'WebKit built-in PDF',
+                filename: 'internal-pdf-viewer',
+                description: 'Portable Document Format',
+                mimeTypes: [{ type: 'application/pdf', suffixes: 'pdf', description: 'Portable Document Format' }]
+              }
             ];
-            Object.defineProperty(navigator, 'plugins', {
-              get: () => fakePlugins,
-              configurable: true
-            });
-          }
 
-          // 6. Response Header Shield (Strip proxy headers from in-page JavaScript fetch and XHR)
+            function createFakePlugins() {
+              const mimeMap = {};
+              const pluginInstances = [];
+
+              function FakePlugin(data) {
+                this.name = data.name;
+                this.filename = data.filename;
+                this.description = data.description;
+                this.length = data.mimeTypes.length;
+                data.mimeTypes.forEach((m, idx) => {
+                  const mimeObj = {
+                    type: m.type,
+                    suffixes: m.suffixes,
+                    description: m.description,
+                    enabledPlugin: this
+                  };
+                  this[idx] = mimeObj;
+                  this[m.type] = mimeObj;
+                  mimeMap[m.type] = mimeObj;
+                });
+              }
+              FakePlugin.prototype.item = makeNative(function (index) { return this[index] || null; }, 'item');
+              FakePlugin.prototype.namedItem = makeNative(function (name) { return this[name] || null; }, 'namedItem');
+
+              function FakePluginArray() {
+                this.length = 0;
+              }
+              FakePluginArray.prototype.item = makeNative(function (index) { return this[index] || null; }, 'item');
+              FakePluginArray.prototype.namedItem = makeNative(function (name) { return this[name] || null; }, 'namedItem');
+              FakePluginArray.prototype.refresh = makeNative(function () {}, 'refresh');
+
+              const pluginArray = new FakePluginArray();
+              rawPlugins.forEach((p, idx) => {
+                const inst = new FakePlugin(p);
+                pluginInstances.push(inst);
+                pluginArray[idx] = inst;
+                pluginArray[p.name] = inst;
+              });
+              pluginArray.length = rawPlugins.length;
+
+              // Symbol.toStringTag
+              try {
+                Object.defineProperty(pluginArray, Symbol.toStringTag, { value: 'PluginArray', configurable: true });
+              } catch (_) {}
+
+              return pluginArray;
+            }
+
+            const fakePlugins = createFakePlugins();
+            if (!navigator.plugins || navigator.plugins.length === 0 || !navigator.plugins.namedItem) {
+              Object.defineProperty(navigator, 'plugins', {
+                get: makeNative(function plugins() { return fakePlugins; }, 'get plugins'),
+                configurable: true
+              });
+            }
+          } catch (_) {}
+
+          // ── 6. window.chrome API Emulation (runtime, csi, loadTimes, app) ──
+          try {
+            if (!window.chrome) {
+              window.chrome = {};
+            }
+            if (!window.chrome.runtime) {
+              window.chrome.runtime = {
+                id: undefined,
+                connect: makeNative(function connect() {}, 'connect'),
+                sendMessage: makeNative(function sendMessage() {}, 'sendMessage'),
+                OnInstalledReason: { CHROME_UPDATE: 'chrome_update', INSTALL: 'install', SHARED_MODULE_UPDATE: 'shared_module_update', UPDATE: 'update' },
+                OnRestartRequiredReason: { APP_UPDATE: 'app_update', OS_UPDATE: 'os_update', PERIODIC: 'periodic' },
+                PlatformArch: { ARM: 'arm', ARM64: 'arm64', MIPS: 'mips', MIPS64: 'mips64', X86_32: 'x86-32', X86_64: 'x86-64' },
+                PlatformNaclArch: { ARM: 'arm', MIPS: 'mips', MIPS64: 'mips64', X86_32: 'x86-32', X86_64: 'x86-64' },
+                PlatformOs: { ANDROID: 'android', CROS: 'cros', LINUX: 'linux', MAC: 'mac', OPENBSD: 'openbsd', WIN: 'win' },
+                RequestUpdateCheckStatus: { NO_UPDATE: 'no_update', THROTTLED: 'throttled', UPDATE_AVAILABLE: 'update_available' }
+              };
+            }
+            if (!window.chrome.csi) {
+              window.chrome.csi = makeNative(function csi() {
+                return { startE: Date.now(), onloadT: Date.now(), pageT: 1200, tran: 15 };
+              }, 'csi');
+            }
+            if (!window.chrome.loadTimes) {
+              window.chrome.loadTimes = makeNative(function loadTimes() {
+                const nowSec = Date.now() / 1000;
+                return {
+                  commitLoadTime: nowSec,
+                  connectionInfo: 'http/1.1',
+                  finishDocumentLoadTime: nowSec,
+                  finishLoadTime: nowSec,
+                  firstPaintAfterLoadTime: 0,
+                  firstPaintTime: nowSec,
+                  navigationType: 'Other',
+                  npnNegotiatedProtocol: 'unknown',
+                  requestTime: nowSec - 0.5,
+                  startLoadTime: nowSec - 0.5,
+                  wasAlternateProtocolAvailable: false,
+                  wasFetchedViaSpdy: false,
+                  wasNpnNegotiated: false
+                };
+              }, 'loadTimes');
+            }
+            if (!window.chrome.app) {
+              window.chrome.app = {
+                isInstalled: false,
+                InstallState: { DISABLED: 'disabled', INSTALLED: 'installed', NOT_INSTALLED: 'not_installed' },
+                RunningState: { CANNOT_RUN: 'cannot_run', READY_TO_RUN: 'ready_to_run', RUNNING: 'running' },
+                getDetails: makeNative(function getDetails() { return null; }, 'getDetails'),
+                getIsInstalled: makeNative(function getIsInstalled() { return false; }, 'getIsInstalled'),
+                installState: makeNative(function installState(cb) { if (cb) cb('not_installed'); }, 'installState'),
+                runningState: makeNative(function runningState() { return 'cannot_run'; }, 'runningState')
+              };
+            }
+          } catch (_) {}
+
+          // ── 7. Platform-Matched WebGL Vendor & Renderer Spoofing (Anti-llvmpipe / Mesa Leak) ──
+          try {
+            const glVendor = cfg.webgl?.vendor || 'Google Inc. (NVIDIA)';
+            const glRenderer = cfg.webgl?.renderer || 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)';
+
+            function patchWebGL(targetProto) {
+              if (!targetProto || !targetProto.getParameter) return;
+              const origGetParam = targetProto.getParameter;
+              targetProto.getParameter = makeNative(function getParameter(parameter) {
+                // UNMASKED_VENDOR_WEBGL = 0x9245
+                if (parameter === 0x9245) return glVendor;
+                // UNMASKED_RENDERER_WEBGL = 0x9246
+                if (parameter === 0x9246) return glRenderer;
+                // VENDOR = 0x1F00
+                if (parameter === 0x1F00) return 'WebKit';
+                // RENDERER = 0x1F01
+                if (parameter === 0x1F01) return 'WebKit WebGL';
+                return origGetParam.call(this, parameter);
+              }, 'getParameter');
+
+              // Ensure getExtension('WEBGL_debug_renderer_info') is supported
+              const origGetExtension = targetProto.getExtension;
+              if (origGetExtension) {
+                targetProto.getExtension = makeNative(function getExtension(name) {
+                  if (name === 'WEBGL_debug_renderer_info') {
+                    return {
+                      UNMASKED_VENDOR_WEBGL: 0x9245,
+                      UNMASKED_RENDERER_WEBGL: 0x9246
+                    };
+                  }
+                  return origGetExtension.call(this, name);
+                }, 'getExtension');
+              }
+            }
+
+            if (window.WebGLRenderingContext) patchWebGL(window.WebGLRenderingContext.prototype);
+            if (window.WebGL2RenderingContext) patchWebGL(window.WebGL2RenderingContext.prototype);
+          } catch (_) {}
+
+          // ── 8. Safe WebRTC Protection (Preserve API without private LAN IP leak) ──
+          try {
+            if (window.RTCPeerConnection && window.RTCPeerConnection.prototype) {
+              const origCreateDataChannel = window.RTCPeerConnection.prototype.createDataChannel;
+              if (origCreateDataChannel) {
+                window.RTCPeerConnection.prototype.createDataChannel = makeNative(function createDataChannel() {
+                  return origCreateDataChannel.apply(this, arguments);
+                }, 'createDataChannel');
+              }
+
+              // Intercept onicecandidate to strip local LAN candidates (192.168.x.x, 10.x.x.x)
+              const origAddEventListener = window.RTCPeerConnection.prototype.addEventListener;
+              if (origAddEventListener) {
+                window.RTCPeerConnection.prototype.addEventListener = makeNative(function (type, listener, options) {
+                  if (type === 'icecandidate' && typeof listener === 'function') {
+                    const wrapped = function (event) {
+                      if (event && event.candidate && event.candidate.candidate) {
+                        const cand = event.candidate.candidate;
+                        // Filter out RFC 1918 private IPs
+                        if (/192\.168\.|10\.\d+\.|172\.(1[6-9]|2\d|3[01])\./.test(cand)) {
+                          return;
+                        }
+                      }
+                      return listener.call(this, event);
+                    };
+                    return origAddEventListener.call(this, type, wrapped, options);
+                  }
+                  return origAddEventListener.call(this, type, listener, options);
+                }, 'addEventListener');
+              }
+            }
+          } catch (_) {}
+
+          // ── 9. Permissions & Notifications Alignment ──
+          try {
+            if (navigator.permissions && navigator.permissions.query) {
+              const origPermQuery = navigator.permissions.query;
+              navigator.permissions.query = makeNative(function query(parameters) {
+                if (parameters && parameters.name === 'notifications') {
+                  const state = (window.Notification && window.Notification.permission === 'granted')
+                    ? 'granted'
+                    : (window.Notification && window.Notification.permission === 'denied' ? 'denied' : 'prompt');
+                  return Promise.resolve({ state, onchange: null });
+                }
+                return origPermQuery.call(this, parameters);
+              }, 'query');
+            }
+          } catch (_) {}
+
+          // ── 10. Response Header Shield (Strip proxy headers from fetch and XHR) ──
           function isBrdHeader(hName) {
             if (!hName || typeof hName !== 'string') return false;
             const lower = hName.trim().toLowerCase();
@@ -288,41 +598,41 @@ async function applyBrowserStealth(page, uaConfig = null, cdpSession = null) {
             const origKeys = window.Headers.prototype.keys;
             const origValues = window.Headers.prototype.values;
 
-            window.Headers.prototype.get = function (name) {
+            window.Headers.prototype.get = makeNative(function (name) {
               if (isBrdHeader(name)) return null;
               return origGet.call(this, name);
-            };
+            }, 'get');
 
-            window.Headers.prototype.has = function (name) {
+            window.Headers.prototype.has = makeNative(function (name) {
               if (isBrdHeader(name)) return false;
               return origHas.call(this, name);
-            };
+            }, 'has');
 
-            window.Headers.prototype.forEach = function (cb, thisArg) {
+            window.Headers.prototype.forEach = makeNative(function (cb, thisArg) {
               return origForEach.call(this, (val, key, parent) => {
                 if (!isBrdHeader(key)) {
                   cb.call(thisArg, val, key, parent);
                 }
               });
-            };
+            }, 'forEach');
 
-            window.Headers.prototype.entries = function* () {
+            window.Headers.prototype.entries = makeNative(function* () {
               for (const [k, v] of origEntries.call(this)) {
                 if (!isBrdHeader(k)) yield [k, v];
               }
-            };
+            }, 'entries');
 
-            window.Headers.prototype.keys = function* () {
+            window.Headers.prototype.keys = makeNative(function* () {
               for (const k of origKeys.call(this)) {
                 if (!isBrdHeader(k)) yield k;
               }
-            };
+            }, 'keys');
 
-            window.Headers.prototype.values = function* () {
+            window.Headers.prototype.values = makeNative(function* () {
               for (const [k, v] of origEntries.call(this)) {
                 if (!isBrdHeader(k)) yield v;
               }
-            };
+            }, 'values');
 
             window.Headers.prototype[Symbol.iterator] = window.Headers.prototype.entries;
           }
@@ -331,19 +641,19 @@ async function applyBrowserStealth(page, uaConfig = null, cdpSession = null) {
             const origGetRespHeader = window.XMLHttpRequest.prototype.getResponseHeader;
             const origGetAllRespHeaders = window.XMLHttpRequest.prototype.getAllResponseHeaders;
 
-            window.XMLHttpRequest.prototype.getResponseHeader = function (name) {
+            window.XMLHttpRequest.prototype.getResponseHeader = makeNative(function (name) {
               if (isBrdHeader(name)) return null;
               return origGetRespHeader.call(this, name);
-            };
+            }, 'getResponseHeader');
 
-            window.XMLHttpRequest.prototype.getAllResponseHeaders = function () {
+            window.XMLHttpRequest.prototype.getAllResponseHeaders = makeNative(function () {
               const raw = origGetAllRespHeaders.call(this);
               if (!raw || typeof raw !== 'string') return '';
               return raw
                 .split(/\r?\n/)
                 .filter(line => !isBrdHeader(line.split(':')[0]))
                 .join('\r\n');
-            };
+            }, 'getAllResponseHeaders');
           }
         } catch (_) {}
       }, config);
@@ -356,6 +666,7 @@ async function applyBrowserStealth(page, uaConfig = null, cdpSession = null) {
 module.exports = {
   CHROME_VERSIONS,
   PLATFORMS,
+  WEBGL_PROFILES,
   SCREEN_RESOLUTIONS,
   getRandomScreenResolution,
   getRandomChromeUA,
