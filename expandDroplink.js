@@ -18,10 +18,19 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const https = require('https');
+const zlib = require('zlib');
 const { URL } = require('url');
 const { HttpsProxyAgent } = require('https-proxy-agent');
+const { getRandomChromeUA } = require('./userAgent');
+const { getHttpGeoHeaders } = require('./geoSpoof');
+const { getRandomOrganicReferrer, ReferrerSession } = require('./referrer');
+const { getRandomTlsProfile, applyTlsFingerprint } = require('./tlsFingerprint');
 
 const PROXIES_FILE = path.join(__dirname, 'proxies.txt');
+
+let currentSessionUa = getRandomChromeUA();
+let currentSessionCountry = 'us';
+let currentSessionTls = getRandomTlsProfile();
 
 /**
  * Identify if a URL is a Droplink URL
@@ -173,17 +182,29 @@ function makeRequest(targetUrl, options = {}, proxyAgent = null, tracker = { byt
     const isHttps = parsed.protocol === 'https:';
     const lib = isHttps ? https : http;
 
+    const ua = options.uaConfig || currentSessionUa;
+    const geoHeaders = getHttpGeoHeaders(options.country || currentSessionCountry);
+
     const reqHeaders = Object.assign({
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      'User-Agent': ua.userAgent,
       'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
-      'Accept-Language': 'en-US,en;q=0.9',
-      'Sec-Ch-Ua': '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
-      'Sec-Ch-Ua-Mobile': '?0',
-      'Sec-Ch-Ua-Platform': '"Windows"',
+      'Accept-Language': geoHeaders['Accept-Language'],
+      'Accept-Encoding': 'gzip, deflate, br',
+      'Sec-Ch-Ua': ua.secChUa,
+      'Sec-Ch-Ua-Mobile': ua.secChUaMobile || '?0',
+      'Sec-Ch-Ua-Platform': ua.secChUaPlatform,
       'Sec-Fetch-Dest': 'document',
       'Sec-Fetch-Mode': 'navigate',
       'Sec-Fetch-Site': 'cross-site'
     }, options.headers || {});
+
+    // Strip internal proxy headers before transmitting to target
+    for (const k of Object.keys(reqHeaders)) {
+      const lower = k.toLowerCase();
+      if (lower.startsWith('x-brd-') || lower.startsWith('x-luminati-') || lower === 'proxy-status' || lower === 'proxy-authorization') {
+        delete reqHeaders[k];
+      }
+    }
 
     if (options.body) {
       const bodyLen = Buffer.byteLength(options.body);
@@ -202,6 +223,11 @@ function makeRequest(targetUrl, options = {}, proxyAgent = null, tracker = { byt
       timeout: options.timeout || 20000
     };
 
+    // Apply randomized Chrome TLS/SSL fingerprint (JA3 / JA4 stealth)
+    if (isHttps) {
+      applyTlsFingerprint(reqOptions, options.tlsProfile || currentSessionTls);
+    }
+
     tracker.bytes += 500; // approximate headers byte size
 
     const req = lib.request(reqOptions, (res) => {
@@ -211,10 +237,33 @@ function makeRequest(targetUrl, options = {}, proxyAgent = null, tracker = { byt
         tracker.bytes += c.length;
       });
       res.on('end', () => {
-        const body = Buffer.concat(chunks).toString('utf8');
+        const rawBuffer = Buffer.concat(chunks);
+        let body = '';
+        const encoding = (res.headers['content-encoding'] || '').toLowerCase();
+        try {
+          if (encoding === 'gzip') {
+            body = zlib.gunzipSync(rawBuffer).toString('utf8');
+          } else if (encoding === 'deflate') {
+            body = zlib.inflateSync(rawBuffer).toString('utf8');
+          } else if (encoding === 'br') {
+            body = zlib.brotliDecompressSync(rawBuffer).toString('utf8');
+          } else {
+            body = rawBuffer.toString('utf8');
+          }
+        } catch (_) {
+          body = rawBuffer.toString('utf8');
+        }
+
         const brdErrCode = res.headers['x-brd-err-code'] || '';
         const brdErrMsg = res.headers['x-brd-err-msg'] || res.headers['x-brd-error'] || '';
         const proxyStatus = res.headers['proxy-status'] || '';
+
+        // Strip internal proxy headers from response
+        const sanitizedHeaders = Object.assign({}, res.headers);
+        delete sanitizedHeaders['x-brd-err-code'];
+        delete sanitizedHeaders['x-brd-err-msg'];
+        delete sanitizedHeaders['x-brd-error'];
+        delete sanitizedHeaders['proxy-status'];
 
         if (brdErrCode || proxyStatus.includes('destination_ip_unroutable') || proxyStatus.includes('client_10062')) {
           const detail = brdErrMsg || proxyStatus || 'destination_ip_unroutable';
@@ -224,7 +273,7 @@ function makeRequest(targetUrl, options = {}, proxyAgent = null, tracker = { byt
 
         resolve({
           statusCode: res.statusCode,
-          headers: res.headers,
+          headers: sanitizedHeaders,
           body: body
         });
       });
@@ -244,21 +293,22 @@ function makeRequest(targetUrl, options = {}, proxyAgent = null, tracker = { byt
 }
 
 /**
- * Extract blog destination URL from script redirects (Google, Bing, or direct)
+ * Extract blog destination URL and redirect type from script redirects (Google, Bing, or direct)
  */
-function extractRedirectUrl(html) {
-  if (!html) return '';
+function extractRedirectUrlInfo(html) {
+  if (!html) return null;
 
   const redirectMatch = html.match(/window\.location\.href\s*=\s*["']([^"']+)["']/i);
-  if (!redirectMatch) return '';
+  if (!redirectMatch) return null;
 
   const rawUrl = redirectMatch[1];
   if (rawUrl.includes('google.com/url?')) {
     try {
       const u = new URL(rawUrl);
-      return u.searchParams.get('url') || rawUrl;
+      const decoded = u.searchParams.get('url') || rawUrl;
+      return { url: decoded, isGoogle: true, isBing: false, rawUrl };
     } catch (_) {
-      return rawUrl;
+      return { url: rawUrl, isGoogle: true, isBing: false, rawUrl };
     }
   }
 
@@ -266,14 +316,20 @@ function extractRedirectUrl(html) {
     const uMatch = rawUrl.match(/u=a1([a-zA-Z0-9+/=]+)/);
     if (uMatch) {
       try {
-        return Buffer.from(uMatch[1], 'base64').toString('utf8');
+        const decoded = Buffer.from(uMatch[1], 'base64').toString('utf8');
+        return { url: decoded, isGoogle: false, isBing: true, rawUrl };
       } catch (_) {
-        return rawUrl;
+        return { url: rawUrl, isGoogle: false, isBing: true, rawUrl };
       }
     }
   }
 
-  return rawUrl;
+  return { url: rawUrl, isGoogle: false, isBing: false, rawUrl };
+}
+
+function extractRedirectUrl(html) {
+  const info = extractRedirectUrlInfo(html);
+  return info ? info.url : '';
 }
 
 /**
@@ -302,10 +358,19 @@ async function expandDroplink(shortlinkUrl, options = {}) {
 
   log(`🚀 Starting expansion for token: ${token} (${shortlinkUrl})`);
 
-  // Proxy Configuration
+  // Proxy Configuration with Pre-Flight Health Validation (1.5s timeout)
   const slotId = options.slotId || null;
   const excludeAccountIds = options.excludeAccountIds || [];
-  const proxyConfig = options.proxy || getProxy(options.country || null, slotId, excludeAccountIds);
+  let proxyConfig = options.proxy;
+  if (!proxyConfig) {
+    proxyConfig = await bdPool.getValidatedProxyConfig(options.country || null, slotId, excludeAccountIds, 3, 1500);
+    if (!proxyConfig) {
+      log(`[Droplink] ⚠️ Pre-flight validation failed for all candidates; falling back to standard selection.`);
+      proxyConfig = getProxy(options.country || null, slotId, excludeAccountIds);
+    } else {
+      log(`[Droplink] ⚡ Pre-flight proxy check PASSED in ${proxyConfig.preflight?.latencyMs || 0}ms [${proxyConfig.accountName}]`);
+    }
+  }
   let proxyAgent = null;
   if (proxyConfig && proxyConfig.proxy) {
     const p = proxyConfig.proxy;
@@ -316,9 +381,21 @@ async function expandDroplink(shortlinkUrl, options = {}) {
   // Track network bandwidth
   const tracker = { bytes: 0 };
 
-  // Fetch Proxy IP details
-  const ipInfo = await fetchProxyIp(proxyAgent, proxyConfig);
-  log(`🌍 Proxy Info: IP=${ipInfo.ip}, Country=${ipInfo.countryCode}, Source=${proxyConfig.source}`);
+  // Fetch Proxy IP details (use pre-flight data if already validated)
+  let ipInfo;
+  if (proxyConfig?.preflight?.data) {
+    const d = proxyConfig.preflight.data;
+    ipInfo = {
+      ip: d.ip || 'unknown',
+      country: d.country || proxyConfig.country || 'UNKNOWN',
+      countryCode: (d.country || proxyConfig.country || 'UNKNOWN').toUpperCase(),
+      city: d.geo ? d.geo.city : '',
+      latencyMs: proxyConfig.preflight.latencyMs || 0
+    };
+  } else {
+    ipInfo = await fetchProxyIp(proxyAgent, proxyConfig);
+  }
+  log(`🌍 Proxy Info: IP=${ipInfo.ip}, Country=${ipInfo.countryCode}, Source=${proxyConfig ? proxyConfig.source : 'Direct'}`);
 
   if (options.context) {
     options.context.proxyDetails = {
@@ -336,18 +413,30 @@ async function expandDroplink(shortlinkUrl, options = {}) {
     };
   }
 
-  const cookieJar = new CookieJar();
-  // Set anti-adblock cookie early
-  cookieJar.set('ab', '2');
+  // Initialize Session Stealth Context (UA, Geo & TLS Fingerprint)
+  currentSessionUa = options.uaConfig || getRandomChromeUA();
+  currentSessionCountry = options.country || 'us';
+  currentSessionTls = options.tlsProfile || getRandomTlsProfile();
+  log(`🔒 TLS Fingerprint: Profile="${currentSessionTls.name}", Curves="${currentSessionTls.ecdhCurve}"`);
+
+  // Initialize Referrer Session (Organic entry on first hop, carries forward across hops)
+  const referrerSession = new ReferrerSession(shortlinkUrl);
 
   // Step 1: Initial GET to shortlink (Droplink)
   log(`[Step 1] Navigating to initial shortlink: ${shortlinkUrl}`);
+  const initialReferer = referrerSession.getReferrer();
+  const step1Headers = { 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' };
+  if (initialReferer) {
+    step1Headers['Referer'] = initialReferer;
+    log(`[Step 1] Setting organic referrer: ${initialReferer}`);
+  }
   const res1 = await makeRequest(shortlinkUrl, {
     method: 'GET',
-    headers: { 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' }
+    headers: step1Headers
   }, proxyAgent, tracker);
 
   cookieJar.setFromHeaders(res1.headers);
+  referrerSession.navigate(shortlinkUrl, 'shortlink');
 
   let currentSafe2Url = res1.headers['location'];
   if (!currentSafe2Url) {
@@ -374,53 +463,79 @@ async function expandDroplink(shortlinkUrl, options = {}) {
   // Process intermediate safe2 publisher blog hops
   while (currentSafe2Url && hopCount < MAX_HOPS) {
     hopCount++;
-    log(`[Hop #${hopCount}] Requesting safe2: ${currentSafe2Url}`);
+    const safe2Referer = referrerSession.getReferrer();
+    log(`[Hop #${hopCount}] Requesting safe2: ${currentSafe2Url} (Referer: ${safe2Referer || 'direct'})`);
+
+    const safe2Headers = {
+      'Cookie': cookieJar.getCookieString()
+    };
+    if (safe2Referer) {
+      safe2Headers['Referer'] = safe2Referer;
+    }
 
     const safe2Res = await makeRequest(currentSafe2Url, {
       method: 'GET',
-      headers: {
-        'Referer': lastBlogUrl || shortlinkUrl,
-        'Cookie': cookieJar.getCookieString()
-      }
+      headers: safe2Headers
     }, proxyAgent, tracker);
 
     cookieJar.setFromHeaders(safe2Res.headers);
+    referrerSession.navigate(currentSafe2Url, `safe2_hop_${hopCount}`);
 
     // Extract blog URL from redirect script
-    const blogUrl = extractRedirectUrl(safe2Res.body);
-    if (!blogUrl) {
+    const redirectInfo = extractRedirectUrlInfo(safe2Res.body);
+    if (!redirectInfo || !redirectInfo.url) {
       log(`[Hop #${hopCount}] No script redirect found in safe2 response. Breaking hop loop.`);
       break;
     }
 
+    const blogUrl = redirectInfo.url;
     lastBlogUrl = blogUrl;
-    log(`[Hop #${hopCount}] Navigating to publisher article: ${blogUrl}`);
+
+    // Maintain realistic referrer landing on blog:
+    // If safe2 redirected via Google/Bing search wrapper, the blog receives Google/Bing as referer.
+    // If safe2 redirected directly, the blog receives currentSafe2Url as referer.
+    if (redirectInfo.isGoogle) {
+      referrerSession.setReferrer('https://www.google.com/', 'google_search_redirect');
+    } else if (redirectInfo.isBing) {
+      referrerSession.setReferrer('https://www.bing.com/', 'bing_search_redirect');
+    } else {
+      referrerSession.setReferrer(currentSafe2Url, 'safe2_direct_redirect');
+    }
+
+    const blogReferer = referrerSession.getReferrer();
+    log(`[Hop #${hopCount}] Navigating to publisher article: ${blogUrl} (Referer: ${blogReferer || 'direct'})`);
+
+    const blogHeaders = {
+      'Cookie': cookieJar.getCookieString()
+    };
+    if (blogReferer) {
+      blogHeaders['Referer'] = blogReferer;
+    }
 
     // GET blog article
     const blogRes = await makeRequest(blogUrl, {
       method: 'GET',
-      headers: {
-        'Referer': 'https://www.google.com/',
-        'Cookie': cookieJar.getCookieString()
-      }
+      headers: blogHeaders
     }, proxyAgent, tracker);
 
     cookieJar.setFromHeaders(blogRes.headers);
+    referrerSession.navigate(blogUrl, 'publisher_blog');
 
     // POST tp2 form submission on blog article
-    log(`[Hop #${hopCount}] Submitting tp2=${token} form on blog...`);
+    log(`[Hop #${hopCount}] Submitting tp2=${token} form on blog... (Referer: ${referrerSession.getReferrer()})`);
     const postBody = `tp2=${encodeURIComponent(token)}`;
     const postRes = await makeRequest(blogUrl, {
       method: 'POST',
       body: postBody,
       headers: {
-        'Referer': blogUrl,
+        'Referer': referrerSession.getReferrer(),
         'Cookie': cookieJar.getCookieString(),
         'Content-Type': 'application/x-www-form-urlencoded'
       }
     }, proxyAgent, tracker);
 
     cookieJar.setFromHeaders(postRes.headers);
+    referrerSession.navigate(blogUrl, 'blog_tp2_posted');
 
     // Inspect returned HTML for next destination link
     const nextSafe2Match = postRes.body.match(/href=["'](https?:\/\/[^"']*safe2\.php[^"']*)["']/i);
@@ -440,19 +555,25 @@ async function expandDroplink(shortlinkUrl, options = {}) {
 
   // Step 6: Return to Droplink with Blog Referer & Session Cookies
   const droplinkTargetUrl = `https://droplink.co/${token}`;
-  log(`[Final Step] Returning to Droplink: ${droplinkTargetUrl} (Referer: ${lastBlogUrl || 'direct'})`);
+  const droplinkReferrer = referrerSession.getReferrer() || lastBlogUrl || null;
+  log(`[Final Step] Returning to Droplink: ${droplinkTargetUrl} (Referer: ${droplinkReferrer || 'direct'})`);
 
   cookieJar.set('ab', '2'); // Ensure Adblock flag is set to 2 (Clean / Earning mode)
 
+  const droplinkHeaders = {
+    'Cookie': cookieJar.getCookieString()
+  };
+  if (droplinkReferrer) {
+    droplinkHeaders['Referer'] = droplinkReferrer;
+  }
+
   const droplinkPageRes = await makeRequest(droplinkTargetUrl, {
     method: 'GET',
-    headers: {
-      'Referer': lastBlogUrl || 'https://google.com/',
-      'Cookie': cookieJar.getCookieString()
-    }
+    headers: droplinkHeaders
   }, proxyAgent, tracker);
 
   cookieJar.setFromHeaders(droplinkPageRes.headers);
+  referrerSession.navigate(droplinkTargetUrl, 'droplink_final_page');
 
   // Extract #go-link form
   const formMatch = droplinkPageRes.body.match(/<form[^>]*id=["']go-link["'][^>]*>([\s\S]*?)<\/form>/i);
@@ -473,9 +594,12 @@ async function expandDroplink(shortlinkUrl, options = {}) {
   // Extract timer / wait time (default 3-4s in AdLinkFly)
   const counterMatch = droplinkPageRes.body.match(/"counter_value"\s*:\s*"(\d+)"/);
   const waitSeconds = counterMatch ? parseInt(counterMatch[1], 10) : 3;
-  const waitMs = Math.max(3000, (waitSeconds + 0.5) * 1000);
+  const rawWaitMs = Math.max(3000, (waitSeconds + 0.5) * 1000);
+  // Stochastic jitter (±20%) to break predictable timer loops
+  const waitJitter = Math.floor(rawWaitMs * (Math.random() * 0.4 - 0.2));
+  const waitMs = Math.max(2500, rawWaitMs + waitJitter);
 
-  log(`⏳ Waiting ${waitMs / 1000}s (AdLinkFly timer counter)...`);
+  log(`⏳ Waiting ${(waitMs / 1000).toFixed(1)}s (AdLinkFly timer counter + jitter)...`);
   await new Promise(resolve => setTimeout(resolve, waitMs));
 
   // Step 7: POST to /links/go
@@ -511,13 +635,15 @@ async function expandDroplink(shortlinkUrl, options = {}) {
 
   log(`🎉 SUCCESS! Resolved in ${(durationMs / 1000).toFixed(1)}s: ${destinationUrl} (Bandwidth: ${bandwidthKB} KB)`);
 
+  const baseProxyDetails = options.context?.proxyDetails || {};
   const proxyDetails = {
+    ...baseProxyDetails,
     ip: ipInfo.ip,
     country: ipInfo.country,
     countryCode: ipInfo.countryCode,
     city: ipInfo.city || '',
-    source: proxyConfig.source,
-    sessionId: proxyConfig.sessionId || '',
+    source: proxyConfig ? proxyConfig.source : (baseProxyDetails.source || 'Direct'),
+    sessionId: proxyConfig ? proxyConfig.sessionId : (baseProxyDetails.sessionId || ''),
     latencyMs: ipInfo.latencyMs || 0,
     bandwidthKB: parseFloat(bandwidthKB)
   };

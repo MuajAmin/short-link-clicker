@@ -14,6 +14,10 @@ const path = require('path');
 const http = require('http');
 const { connect } = require('puppeteer-real-browser');
 const bdPool = require('./brightDataPool');
+const { applyBrowserGeoSpoof } = require('./geoSpoof');
+const { applyBrowserStealth, getRandomChromeUA } = require('./userAgent');
+const { getRandomOrganicReferrer } = require('./referrer');
+const { warmBrowserSession } = require('./browserWarming');
 
 const PROXIES_FILE = path.join(__dirname, 'proxies.txt');
 
@@ -185,6 +189,9 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     isScrapingBrowser = false;
   }
 
+  const sessionUa = options.uaConfig || getRandomChromeUA();
+  log(`[Fingerprint] Screen: ${sessionUa.screen?.width}x${sessionUa.screen?.height} | Viewport: ${sessionUa.viewport?.width}x${sessionUa.viewport?.height} (Scale: ${sessionUa.viewport?.deviceScaleFactor}) | Mem: ${sessionUa.deviceMemory}GB | Cores: ${sessionUa.hardwareConcurrency}`);
+
   let proxyResult;
   let proxy;
   let ipInfoPromise = Promise.resolve(null);
@@ -211,39 +218,57 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     log(`[Engine] Using Bright Data Scraping Browser API (WebSocket CDP) [${sbrConfig.accountName}]`);
   } else {
     log(`[Engine] Using Local Chromium + Real-Browser + ISP Proxy`);
-    proxyResult = options.proxy
-      ? { proxy: options.proxy, source: 'custom', country: 'CUSTOM', sessionId: 'custom', accountId: null }
-      : getProxy(targetCountry, slotId, excludeAccountIds);
-    proxy = proxyResult.proxy;
-    proxyDetails.country = proxyResult.country || 'ANY';
-    proxyDetails.countryCode = proxyResult.country || 'ANY';
-    proxyDetails.sessionId = proxyResult.sessionId || '';
-    proxyDetails.source = proxyResult.source || 'Direct';
-    proxyDetails.accountId = proxyResult.accountId || null;
-    proxyDetails.accountName = proxyResult.accountName || null;
-
-    // Background fetch external IP metadata from Bright Data superproxy
-    ipInfoPromise = proxy ? fetchProxyIpInfo(proxy) : Promise.resolve(null);
-    ipInfoPromise.then((info) => {
-      if (info) {
-        if (info.error) {
-          proxyDetails.error = info.error;
-          proxyDetails.isSuspended = info.isSuspended || false;
-          proxyDetails.ip = info.isSuspended ? 'Account Suspended' : (info.statusCode === 407 ? 'Auth Failed' : 'Proxy Error');
-          if (info.isSuspended || info.statusCode === 407) {
-            if (proxyResult.accountId) {
-              bdPool.markAccountFailed(proxyResult.accountId, info.error);
-            }
-          }
-        } else {
-          if (info.ip) proxyDetails.ip = info.ip;
-          if (info.country) proxyDetails.countryCode = info.country;
-          if (info.geo && info.geo.city) proxyDetails.city = info.geo.city;
-          if (info.geo && info.geo.region_name) proxyDetails.region = info.geo.region_name;
-          if (info.asn && info.asn.org_name) proxyDetails.isp = info.asn.org_name;
-        }
+    if (options.proxy) {
+      proxyResult = { proxy: options.proxy, source: 'custom', country: 'CUSTOM', sessionId: 'custom', accountId: null };
+    } else {
+      proxyResult = await bdPool.getValidatedProxyConfig(targetCountry, slotId, excludeAccountIds, 3, 1500);
+      if (!proxyResult) {
+        log(`[Engine] ⚠️ Pre-flight check failed for all candidate accounts; falling back to standard selection.`);
+        proxyResult = getProxy(targetCountry, slotId, excludeAccountIds);
+      } else {
+        log(`[Engine] ⚡ Pre-flight proxy check PASSED in ${proxyResult.preflight?.latencyMs || 0}ms [${proxyResult.accountName}] (IP: ${proxyResult.preflight?.data?.ip || 'Verified'})`);
       }
-    }).catch(() => {});
+    }
+    proxy = proxyResult ? proxyResult.proxy : null;
+    proxyDetails.country = proxyResult?.country || 'ANY';
+    proxyDetails.countryCode = proxyResult?.country || 'ANY';
+    proxyDetails.sessionId = proxyResult?.sessionId || '';
+    proxyDetails.source = proxyResult?.source || 'Direct';
+    proxyDetails.accountId = proxyResult?.accountId || null;
+    proxyDetails.accountName = proxyResult?.accountName || null;
+
+    if (proxyResult?.preflight?.data) {
+      const info = proxyResult.preflight.data;
+      if (info.ip) proxyDetails.ip = info.ip;
+      if (info.country) proxyDetails.countryCode = info.country;
+      if (info.geo && info.geo.city) proxyDetails.city = info.geo.city;
+      if (info.geo && info.geo.region_name) proxyDetails.region = info.geo.region_name;
+      if (info.asn && info.asn.org_name) proxyDetails.isp = info.asn.org_name;
+      ipInfoPromise = Promise.resolve(info);
+    } else {
+      // Fallback background fetch external IP metadata from Bright Data superproxy
+      ipInfoPromise = proxy ? fetchProxyIpInfo(proxy) : Promise.resolve(null);
+      ipInfoPromise.then((info) => {
+        if (info) {
+          if (info.error) {
+            proxyDetails.error = info.error;
+            proxyDetails.isSuspended = info.isSuspended || false;
+            proxyDetails.ip = info.isSuspended ? 'Account Suspended' : (info.statusCode === 407 ? 'Auth Failed' : 'Proxy Error');
+            if (info.isSuspended || info.statusCode === 407) {
+              if (proxyResult?.accountId) {
+                bdPool.markAccountFailed(proxyResult.accountId, info.error);
+              }
+            }
+          } else {
+            if (info.ip) proxyDetails.ip = info.ip;
+            if (info.country) proxyDetails.countryCode = info.country;
+            if (info.geo && info.geo.city) proxyDetails.city = info.geo.city;
+            if (info.geo && info.geo.region_name) proxyDetails.region = info.geo.region_name;
+            if (info.asn && info.asn.org_name) proxyDetails.isp = info.asn.org_name;
+          }
+        }
+      }).catch(() => {});
+    }
   }
 
   if (options.context) {
@@ -264,8 +289,14 @@ async function expandGplinks(shortlinkUrl, options = {}) {
           browserWSEndpoint: sbrConfig.wsEndpoint
         });
         page = await browser.newPage();
-        // Smaller viewport = smaller responsive images = less bandwidth
-        await page.setViewport({ width: 800, height: 600 });
+        // Dynamic viewport matching authentic desktop profile
+        if (sessionUa.viewport) {
+          await page.setViewport({
+            width: sessionUa.viewport.width,
+            height: sessionUa.viewport.height,
+            deviceScaleFactor: sessionUa.viewport.deviceScaleFactor || 1
+          });
+        }
         proxyDetails.ip = 'Scraping Browser Cloud';
         proxyDetails.isp = 'Bright Data Scraping Browser';
         break;
@@ -306,8 +337,14 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       '--disable-sync',                   // No account sync traffic
       '--mute-audio',                     // No audio decoding/buffering
       '--disable-domain-reliability',     // No telemetry
-      // ── Additional bandwidth optimizations ──
-      '--window-size=800,600',            // Smaller viewport = smaller responsive images
+      // ── Anti-Detection: WebRTC STUN Leak Protection ──
+      '--disable-webrtc',
+      '--disable-webrtc-hw-encoding',
+      '--disable-webrtc-hw-decoding',
+      '--disable-webrtc-encryption',
+      '--enforce-webrtc-ip-permission-check',
+      // ── Anti-Detection: Dynamic screen & window size ──
+      `--window-size=${sessionUa.screen?.width || 1366},${sessionUa.screen?.height || 768}`,
       '--disable-features=Prerender2,SpeculationRulesPrefetchProxy,MediaRouter,OptimizationHints', // No speculative loading
       '--disable-extensions',             // No extension resource loading
       '--disable-client-side-phishing-detection', // No safe-browsing downloads
@@ -367,6 +404,11 @@ async function expandGplinks(shortlinkUrl, options = {}) {
         cdpClient = await page.target().createCDPSession();
         log('[BW-Save] Created CDP session for bandwidth optimization');
 
+        // Anti-Detection: Timezone, Locale & Stealth Spoofing matching proxy country
+        const sessionCountry = proxyDetails.countryCode || targetCountry || 'us';
+        await applyBrowserGeoSpoof(page, cdpClient, sessionCountry);
+        await applyBrowserStealth(page, sessionUa, cdpClient);
+
         // Inject anti ad-blocker detection scripts BEFORE any page loads
         await page.evaluateOnNewDocument(() => {
           Object.defineProperty(window, 'adsbygoogle', {
@@ -410,9 +452,12 @@ async function expandGplinks(shortlinkUrl, options = {}) {
           }
         });
 
-        // CDP Fetch-based interception: block/stub ads, images, fonts, media
+        // CDP Fetch-based interception: block/stub ads, images, fonts, media + strip proxy headers
         await cdpClient.send('Fetch.enable', {
-          patterns: [{ requestStage: 'Request' }],
+          patterns: [
+            { requestStage: 'Request' },
+            { requestStage: 'Response' }
+          ],
           handleAuthRequests: false
         });
 
@@ -450,7 +495,36 @@ async function expandGplinks(shortlinkUrl, options = {}) {
         ];
 
         cdpClient.on('Fetch.requestPaused', async (event) => {
-          const { requestId, request, resourceType } = event;
+          const { requestId, request, resourceType, responseStatusCode, responseHeaders } = event;
+
+          // ── Response Stage: Strip Bright Data proxy signature headers ──
+          if (responseStatusCode !== undefined) {
+            try {
+              if (responseHeaders && Array.isArray(responseHeaders)) {
+                const hasBrd = responseHeaders.some(h => {
+                  const n = (h.name || '').toLowerCase();
+                  return n.startsWith('x-brd-') || n.startsWith('x-luminati-') || n === 'proxy-status';
+                });
+                if (hasBrd) {
+                  const cleaned = responseHeaders.filter(h => {
+                    const n = (h.name || '').toLowerCase();
+                    return !n.startsWith('x-brd-') && !n.startsWith('x-luminati-') && n !== 'proxy-status';
+                  });
+                  await cdpClient.send('Fetch.continueResponse', {
+                    requestId,
+                    responseCode: responseStatusCode,
+                    responseHeaders: cleaned
+                  }).catch(() => {});
+                  return;
+                }
+              }
+              await cdpClient.send('Fetch.continueResponse', { requestId }).catch(() => {});
+            } catch (_) {
+              try { await cdpClient.send('Fetch.continueResponse', { requestId }).catch(() => {}); } catch (_) {}
+            }
+            return;
+          }
+
           const url = (request.url || '').toLowerCase();
           const type = (resourceType || '').toLowerCase();
 
@@ -474,8 +548,9 @@ async function expandGplinks(shortlinkUrl, options = {}) {
               return;
             }
 
-            // 3. Block ALL media (video/audio) and fonts everywhere
-            if (type === 'media' || type === 'font') {
+            // 3. Block ALL media (video/audio streams) and fonts everywhere
+            const isMediaStream = url.includes('.mp4') || url.includes('.webm') || url.includes('.m3u8') || url.includes('.ts');
+            if (type === 'media' || type === 'font' || isMediaStream) {
               blockedRequestsCount++;
               await cdpClient.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }).catch(() => {});
               return;
@@ -586,6 +661,18 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       // and block heavy media/images locally (huge megabyte savings)
       // while faking DOM checks (offsetHeight etc.) for ad elements.
       // ───────────────────────────────────────────────────────────────
+
+      // Anti-Detection: Timezone, Locale & Stealth Spoofing (Local mode)
+      try {
+        const localCdp = await page.target().createCDPSession();
+        const sessionCountry = proxyDetails.countryCode || targetCountry || 'us';
+        await applyBrowserGeoSpoof(page, localCdp, sessionCountry);
+        await applyBrowserStealth(page, sessionUa, localCdp);
+      } catch (_) {
+        const sessionCountry = proxyDetails.countryCode || targetCountry || 'us';
+        await applyBrowserGeoSpoof(page, null, sessionCountry);
+        await applyBrowserStealth(page, sessionUa);
+      }
 
       // Layer 1: Inject anti-detection BEFORE any page script runs.
       // This fakes ad-related DOM checks so GPLinks thinks ads loaded.
@@ -905,7 +992,30 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       }
     }
 
+    // Anti-Detection: Browser Profile Warming (Seeds cookies, history, cache before shortlink)
+    // SBR is a managed cloud browser where every byte is metered.
+    // Bypass warming on SBR by default to save 10-15 MB per click (enabled only with WARM_SBR=true)
+    const shouldWarm = isScrapingBrowser
+      ? (process.env.WARM_SBR === 'true' && !options.skipWarm)
+      : (process.env.WARM_BROWSER !== 'false' && !options.skipWarm);
+
+    if (shouldWarm) {
+      await warmBrowserSession(page, {
+        count: options.warmCount || 1,
+        minDwell: options.warmMinDwell || 1000,
+        maxDwell: options.warmMaxDwell || 2500,
+        log
+      });
+    } else if (isScrapingBrowser) {
+      log(`⚡ [BW-Save] Bypassing browser warming on Scraping Browser (saved ~10MB SBR bandwidth)`);
+    }
+
     log(`Phase 1: Navigating to gate bypass URL: ${gateBypassUrl}`);
+    const organicReferer = getRandomOrganicReferrer(gateBypassUrl);
+    if (organicReferer) {
+      log(`Phase 1: Setting organic referrer: ${organicReferer}`);
+      await page.setExtraHTTPHeaders({ 'Referer': organicReferer }).catch(() => {});
+    }
     try {
       await page.goto(gateBypassUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
     } catch (navErr) {
@@ -921,6 +1031,9 @@ async function expandGplinks(shortlinkUrl, options = {}) {
         throw navErr;
       }
     }
+
+    // Clear extra HTTP headers so subsequent hops generate natural referrers
+    await page.setExtraHTTPHeaders({}).catch(() => {});
 
     // Wait for the full redirect chain (GPLinks -> Publisher -> Article) to settle naturally
     const navStart = Date.now();

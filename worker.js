@@ -29,6 +29,8 @@ const { expandDroplink, isDroplink } = require('./expandDroplink');
 const { expandShrinkme, isShrinkme } = require('./expandShrinkme');
 const { expandOuo, isOuo } = require('./expandOuo');
 const bdPool = require('./brightDataPool');
+const { bandwidthController } = require('./bandwidthController');
+const AsyncBufferedLogger = require('./asyncLogger');
 
 /**
  * Expand shortlinks using the appropriate provider engine (GPLinks, Droplink, ShrinkMe, or ouo.io)
@@ -75,6 +77,7 @@ function getProgressBar(percentage, length = 10) {
 
 const LINKS_FILE = path.join(__dirname, 'links.txt');
 const EARNINGS_LOG = path.join(__dirname, 'earnings.log');
+const earningsLogger = new AsyncBufferedLogger(EARNINGS_LOG, { flushIntervalMs: 2000, maxBufferSize: 15 });
 
 // Configurable delays (defaults to 60-180 seconds)
 const MIN_DELAY_SEC = parseInt(process.env.MIN_DELAY || '60', 10);
@@ -312,12 +315,7 @@ function readLinks(filePath) {
  * @param {number} entry.duration_ms - Duration of the request in milliseconds
  */
 function logResult(entry) {
-  try {
-    const jsonLine = JSON.stringify(entry) + '\n';
-    fs.appendFileSync(EARNINGS_LOG, jsonLine, 'utf8');
-  } catch (err) {
-    console.error(`${colors.red}[LOG ERROR]${colors.reset} Failed to write to ${EARNINGS_LOG}: ${err.message}`);
-  }
+  earningsLogger.log(entry);
 }
 
 // ==========================================
@@ -426,6 +424,7 @@ function handleShutdown(signal) {
 
   console.log(`\n${colors.yellow}[SHUTDOWN]${colors.reset} Received ${signal}. Terminating worker gracefully...`);
   interruptSleep();
+  earningsLogger.flushSync();
   printStatsSummary(true);
 
   tgBot.sendShutdownNotification(signal);
@@ -645,6 +644,9 @@ async function runSlot(slotId) {
       continue;
     }
 
+    // Adaptive Traffic Shaping & Moving-Average Bandwidth Rate Limiter
+    await bandwidthController.throttleIfNeeded((msg) => logInfo(`[Slot #${slotId}] ${msg}`));
+
     const currentLink = item.link;
     const clickStartTime = Date.now();
 
@@ -822,7 +824,10 @@ async function runSlot(slotId) {
       if (expandOutput && typeof expandOutput === 'object') {
         finalUrl = expandOutput.destinationUrl || expandOutput.url || '';
         if (expandOutput.proxyDetails) {
-          expandContext.proxyDetails = expandOutput.proxyDetails;
+          expandContext.proxyDetails = {
+            ...expandContext.proxyDetails,
+            ...expandOutput.proxyDetails
+          };
         }
       } else if (typeof expandOutput === 'string') {
         finalUrl = expandOutput;
@@ -873,7 +878,12 @@ async function runSlot(slotId) {
 
     durationMs = Date.now() - clickStartTime;
 
-    // Log result to earnings.log as JSON line
+    // Track network bandwidth in moving-average controller
+    if (expandContext.proxyDetails?.bandwidthKB) {
+      bandwidthController.recordTransfer(expandContext.proxyDetails.bandwidthKB * 1024);
+    }
+
+    // Log result to earnings.log via async buffered queue
     const logEntry = {
       timestamp: new Date().toISOString(),
       link: currentLink,
@@ -932,6 +942,7 @@ async function runSlot(slotId) {
         destination: finalResult,
         durationMs,
         proxyInfo,
+        account: proxyInfo.accountName || (proxyInfo.accountId ? `Account #${proxyInfo.accountId}` : null),
         cycle: item.cycle,
         linkIndex: item.linkIndex,
         totalLinks: item.totalLinks,
@@ -949,6 +960,7 @@ async function runSlot(slotId) {
         error: finalResult,
         durationMs,
         proxyInfo,
+        account: proxyInfo.accountName || (proxyInfo.accountId ? `Account #${proxyInfo.accountId}` : null),
         cycle: item.cycle,
         linkIndex: item.linkIndex,
         totalLinks: item.totalLinks,
@@ -956,6 +968,13 @@ async function runSlot(slotId) {
         mode: isBrowserApi ? 'browser_api' : 'proxy',
         slotMode: slotEngineMode
       });
+
+      // Stochastic anti-clumping delay to prevent fail-fast synchrony across slots
+      if (isRunning) {
+        const failJitterMs = Math.floor(Math.random() * 8000) + 4000;
+        logWait(`[Slot #${slotId}] Anti-clumping desynchronization: waiting ${(failJitterMs / 1000).toFixed(1)}s...`);
+        await slotSleep(slotId, failJitterMs);
+      }
     }
 
     // Print stats summary every STATS_INTERVAL clicks & poll account balances
@@ -1038,13 +1057,16 @@ async function runWorker() {
     maxDelay: MAX_DELAY_SEC
   });
 
-  // Launch all concurrent worker slots with staggered start times (7 seconds apart)
+  // Launch all concurrent worker slots with randomized staggered start times (with jitter)
   const slotPromises = [];
   for (let slotId = 1; slotId <= CONCURRENCY; slotId++) {
-    const staggerDelay = (slotId - 1) * 7000;
+    const baseOffset = (slotId - 1) * 6000;
+    const jitter = slotId === 1 ? 0 : Math.floor(Math.random() * 7000) + 1500;
+    const staggerDelay = baseOffset + jitter;
+
     slotPromises.push((async () => {
       if (staggerDelay > 0) {
-        logInfo(`[Slot #${slotId}] Staggering start by ${(staggerDelay / 1000)}s...`);
+        logInfo(`[Slot #${slotId}] Staggering start by ${(staggerDelay / 1000).toFixed(1)}s (jittered)...`);
         await slotSleep(slotId, staggerDelay);
       }
       await runSlot(slotId);

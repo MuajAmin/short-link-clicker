@@ -27,6 +27,10 @@ const DEFAULT_COOLDOWN_MS = 15 * 60 * 1000;
 // Internal health registry: accountId -> { isHealthy, failedAt, cooldownMs, failReason, consecutiveFails, balance }
 const accountHealth = new Map();
 
+// In-memory proxy validation cache (90-second TTL to avoid re-querying lumtest.com on every click)
+const proxyValidationCache = new Map();
+const VALIDATION_CACHE_TTL_MS = 90 * 1000;
+
 /**
  * Parses and returns all configured Bright Data accounts from environment.
  * Auto-discovers accounts by scanning env vars for BRD_BROWSER_USERNAME patterns.
@@ -302,6 +306,9 @@ function markAccountFailed(accountId, reason, cooldownMs = DEFAULT_COOLDOWN_MS) 
     consecutiveFails: count,
     balance: existing.balance
   });
+
+  // Invalidate cached validation on account failure
+  proxyValidationCache.delete(`acc_${id}`);
 
   const minutes = Math.round(cooldown / 60000);
   console.warn(`[bdPool] ⚠️ Account #${id} marked UNHEALTHY (${reason}). Failover active for ${minutes}m.`);
@@ -633,7 +640,6 @@ function fetchZoneCost(token, zoneName) {
         if (res.statusCode !== 200) { resolve(null); return; }
         try {
           const parsed = JSON.parse(data);
-          // Extract back_m0 (current month) from the first customer key
           const custKey = Object.keys(parsed)[0];
           if (custKey && parsed[custKey].back_m0) {
             resolve(parsed[custKey].back_m0);
@@ -825,7 +831,130 @@ function swapPrimary(targetAccountId) {
  */
 function resetAllHealth() {
   accountHealth.clear();
+  proxyValidationCache.clear();
   console.log('[bdPool] 🔄 All account health states and failover cooldowns have been reset.');
+}
+
+/**
+ * Fast connectivity and health test for a proxy candidate (1.5s default timeout)
+ * Queries lumtest.com/myip.json via proxy
+ * @param {object} proxy - { host, port, username, password }
+ * @param {number} [timeoutMs=1500]
+ * @returns {Promise<{ alive: boolean, data?: object, error?: string, latencyMs?: number, isSuspended?: boolean }>}
+ */
+function validateProxy(proxy, timeoutMs = 1500) {
+  if (!proxy || !proxy.host || !proxy.port) {
+    return Promise.resolve({ alive: false, error: 'Invalid proxy configuration' });
+  }
+
+  const startTime = Date.now();
+  return new Promise((resolve) => {
+    const auth = proxy.username && proxy.password
+      ? 'Basic ' + Buffer.from(`${proxy.username}:${proxy.password}`).toString('base64')
+      : null;
+
+    const req = http.request({
+      host: proxy.host,
+      port: proxy.port,
+      path: 'http://lumtest.com/myip.json',
+      headers: Object.assign({ 'Host': 'lumtest.com' }, auth ? { 'Proxy-Authorization': auth } : {}),
+      timeout: timeoutMs
+    }, (res) => {
+      let data = '';
+      res.on('data', c => { data += c; });
+      res.on('end', () => {
+        const latencyMs = Date.now() - startTime;
+        if (res.statusCode < 400) {
+          try {
+            const parsed = JSON.parse(data);
+            resolve({ alive: true, data: parsed, latencyMs, statusCode: res.statusCode });
+          } catch (_) {
+            resolve({ alive: true, data: null, latencyMs, statusCode: res.statusCode });
+          }
+        } else {
+          const errMsg = res.headers['x-brd-err-msg'] || res.headers['x-brd-error'] || data.trim() || `HTTP ${res.statusCode}`;
+          resolve({
+            alive: false,
+            error: errMsg,
+            statusCode: res.statusCode,
+            latencyMs,
+            isSuspended: String(errMsg).toLowerCase().includes('suspended') || res.statusCode === 407
+          });
+        }
+      });
+    });
+
+    req.on('error', (err) => resolve({ alive: false, error: err.message, latencyMs: Date.now() - startTime }));
+    req.on('timeout', () => {
+      req.destroy();
+      resolve({ alive: false, error: `Proxy pre-flight timed out after ${timeoutMs}ms`, latencyMs: timeoutMs });
+    });
+    req.end();
+  });
+}
+
+/**
+ * Pre-flight validates a proxy is responsive before assigning to an expansion session.
+ * If candidate proxy is slow/dead/suspended, automatically marks account failed and fails over.
+ * @param {string} [targetCountry=null]
+ * @param {number|string} [slotId=null]
+ * @param {number[]} [excludeAccountIds=[]]
+ * @param {number} [maxAttempts=3]
+ * @param {number} [timeoutMs=1500]
+ * @returns {Promise<object|null>} Validated proxy config or null
+ */
+async function getValidatedProxyConfig(targetCountry = null, slotId = null, excludeAccountIds = [], maxAttempts = 3, timeoutMs = 1500) {
+  const currentExcludes = [...(Array.isArray(excludeAccountIds) ? excludeAccountIds : [excludeAccountIds])];
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const config = getProxyConfig(targetCountry, slotId, currentExcludes);
+    if (!config || !config.proxy) {
+      return null;
+    }
+
+    const cacheKey = config.accountId ? `acc_${config.accountId}` : `${config.proxy.host}:${config.proxy.port}`;
+    const cached = proxyValidationCache.get(cacheKey);
+    const now = Date.now();
+
+    // Return cached validation if tested within VALIDATION_CACHE_TTL_MS (90s)
+    if (cached && (now - cached.timestamp) < VALIDATION_CACHE_TTL_MS) {
+      config.preflight = {
+        validated: true,
+        cached: true,
+        data: cached.data,
+        latencyMs: cached.latencyMs
+      };
+      return config;
+    }
+
+    const testResult = await validateProxy(config.proxy, timeoutMs);
+    if (testResult.alive) {
+      proxyValidationCache.set(cacheKey, {
+        timestamp: now,
+        data: testResult.data,
+        latencyMs: testResult.latencyMs
+      });
+      config.preflight = {
+        validated: true,
+        cached: false,
+        data: testResult.data,
+        latencyMs: testResult.latencyMs
+      };
+      return config;
+    }
+
+    // Invalidate stale cache on failure
+    proxyValidationCache.delete(cacheKey);
+
+    // Proxy failed pre-flight: auto-failover immediately
+    if (config.accountId) {
+      console.warn(`[bdPool] ⚠️ Pre-flight proxy check failed for Account #${config.accountId} (${config.accountName}) [attempt ${attempt}/${maxAttempts}]: ${testResult.error}. Auto-failing over...`);
+      markAccountFailed(config.accountId, `Pre-flight health check failed: ${testResult.error}`);
+      currentExcludes.push(config.accountId);
+    }
+  }
+
+  return null;
 }
 
 module.exports = {
@@ -839,11 +968,14 @@ module.exports = {
   isAccountHealthy,
   getScrapingBrowserConfig,
   getProxyConfig,
+  getValidatedProxyConfig,
+  validateProxy,
   checkAllAccountBalances,
   getAccountHealthStatus,
   addAccount,
   removeAccount,
   editAccount,
   swapPrimary,
-  isProxyCountrySupported
+  isProxyCountrySupported,
+  proxyValidationCache
 };

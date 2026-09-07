@@ -20,6 +20,36 @@ const puppeteer = require('rebrowser-puppeteer-core');
 const PROXIES_FILE = path.join(__dirname, 'proxies.txt');
 
 const bdPool = require('./brightDataPool');
+const { applyBrowserGeoSpoof } = require('./geoSpoof');
+const { applyBrowserStealth, getRandomChromeUA } = require('./userAgent');
+const { getRandomOrganicReferrer } = require('./referrer');
+const { warmBrowserSession } = require('./browserWarming');
+
+const SMART_AD_SCRIPT_STUB = 'window.google_ad_client=1;window.googletag={cmd:[],pubads:()=>({addEventListener:()=>{},enableSingleRequest:()=>{}}),enableServices:()=>{}};window.adblock=false;';
+const TRANSPARENT_1PX_GIF = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
+const EMPTY_HTML_STUB = Buffer.from('<!DOCTYPE html><html><head></head><body></body></html>').toString('base64');
+
+const BLOCKED_DOMAINS_OUO = [
+  'doubleclick.net', 'googlesyndication.com', 'google-analytics.com',
+  'adnxs.com', 'popcash.net', 'propellerads.com', 'exoclick.com',
+  'adsterra.com', 'hilltopads.net', 'yandex.ru', 'criteo.com',
+  'histats.com', 'onclickalgo.com', 'trafficjunky.com', 'clickadu.com',
+  'adservice.google.com', 'taboola.com', 'outbrain.com', 'mgid.com',
+  'criteo.net', 'appnexus.com', 'amazon-adsystem.com', 'rubiconproject.com',
+  'pubmatic.com', 'casalemedia.com', 'facebook.net', 'connect.facebook.net',
+  'clarity.ms', 'hotjar.com', 'newrelic.com', 'sentry.io', 'mixpanel.com',
+  'connatix.com', 'anyclip.com', 'primis.tech', 'vidazoo.com', 'playwire.com',
+  'jwplayer.com', 'dailymotion.com', 'vimeo.com', 'popads.net', 'adcash.com',
+  'monetag.com', 'hilltopads.com', 'juicyads.com', 'ero-advertising.com',
+  'trafficstars.com', 'tsyndicate.com', 'zeroredirect1.com', 'exosrv.com',
+  'fonts.googleapis.com', 'fonts.gstatic.com'
+];
+
+const BLOCKED_PATTERNS_OUO = [
+  /\/ads?\//i, /\/pagead\//i, /\/adservice\//i, /\/gpt\//i,
+  /prebid/i, /analytics/i, /tracking/i, /telemetry/i,
+  /pixel/i, /beacon/i, /sponsor/i, /popunder/i, /video/i, /stream/i
+];
 
 /**
  * Identify if a URL belongs to ouo.io or ouo.press
@@ -115,6 +145,9 @@ async function expandOuo(shortlinkUrl, options = {}) {
   log(`🚀 Starting expansion for token: ${token} (${shortlinkUrl}) [${sbrConfig.accountName}]`);
   log(`🌍 Proxy Country: ${sbrConfig.country}, Session: ${sbrConfig.sessionId}`);
 
+  const sessionUa = options.uaConfig || getRandomChromeUA();
+  log(`[Fingerprint] Screen: ${sessionUa.screen?.width}x${sessionUa.screen?.height} | Viewport: ${sessionUa.viewport?.width}x${sessionUa.viewport?.height} (Scale: ${sessionUa.viewport?.deviceScaleFactor}) | Mem: ${sessionUa.deviceMemory}GB | Cores: ${sessionUa.hardwareConcurrency}`);
+
   const proxyDetails = {
     country: sbrConfig.country,
     countryCode: sbrConfig.country,
@@ -157,7 +190,13 @@ async function expandOuo(shortlinkUrl, options = {}) {
     }
 
     page = await browser.newPage();
-    await page.setViewport({ width: 1280, height: 800 });
+    if (sessionUa.viewport) {
+      await page.setViewport({
+        width: sessionUa.viewport.width,
+        height: sessionUa.viewport.height,
+        deviceScaleFactor: sessionUa.viewport.deviceScaleFactor || 1
+      });
+    }
 
     // Suppress window.open in page context to eliminate ad popups
     await page.evaluateOnNewDocument(() => {
@@ -182,8 +221,16 @@ async function expandOuo(shortlinkUrl, options = {}) {
 
     // Setup CDP Fetch interception to block ads, trackers, and images to save bandwidth
     const cdpSession = await page.createCDPSession();
+
+    // Anti-Detection: Timezone, Locale & Stealth Spoofing matching SBR country
+    await applyBrowserGeoSpoof(page, cdpSession, sbrConfig.country || 'us');
+    await applyBrowserStealth(page, sessionUa, cdpSession);
+
     await cdpSession.send('Fetch.enable', {
-      patterns: [{ requestStage: 'Request' }]
+      patterns: [
+        { requestStage: 'Request' },
+        { requestStage: 'Response' }
+      ]
     });
 
     const BLOCKED_PATTERNS = [
@@ -194,31 +241,145 @@ async function expandOuo(shortlinkUrl, options = {}) {
     ];
 
     cdpSession.on('Fetch.requestPaused', async (evt) => {
-      const reqUrl = evt.request.url.toLowerCase();
-      const resType = (evt.resourceType || '').toLowerCase();
+      const { requestId, request, resourceType, responseStatusCode, responseHeaders } = evt;
 
-      // Block heavy media & ad networks
-      const isAdNetwork = BLOCKED_PATTERNS.some(pat => reqUrl.includes(pat));
-      const isMediaOrImage = ['image', 'media', 'font'].includes(resType) && !reqUrl.includes('turnstile') && !reqUrl.includes('cloudflare');
-
-      if (isAdNetwork || isMediaOrImage) {
-        await cdpSession.send('Fetch.failRequest', {
-          requestId: evt.requestId,
-          errorReason: 'BlockedByClient'
-        }).catch(() => {});
+      // ── Response Stage: Strip Bright Data proxy signature headers ──
+      if (responseStatusCode !== undefined) {
+        try {
+          if (responseHeaders && Array.isArray(responseHeaders)) {
+            const hasBrd = responseHeaders.some(h => {
+              const n = (h.name || '').toLowerCase();
+              return n.startsWith('x-brd-') || n.startsWith('x-luminati-') || n === 'proxy-status';
+            });
+            if (hasBrd) {
+              const cleaned = responseHeaders.filter(h => {
+                const n = (h.name || '').toLowerCase();
+                return !n.startsWith('x-brd-') && !n.startsWith('x-luminati-') && n !== 'proxy-status';
+              });
+              await cdpSession.send('Fetch.continueResponse', {
+                requestId,
+                responseCode: responseStatusCode,
+                responseHeaders: cleaned
+              }).catch(() => {});
+              return;
+            }
+          }
+          await cdpSession.send('Fetch.continueResponse', { requestId }).catch(() => {});
+        } catch (_) {
+          try { await cdpSession.send('Fetch.continueResponse', { requestId }).catch(() => {}); } catch (_) {}
+        }
         return;
       }
 
-      trackerBytes += 600;
-      await cdpSession.send('Fetch.continueRequest', {
-        requestId: evt.requestId
-      }).catch(() => {});
+      const reqUrl = (request?.url || '').toLowerCase();
+      const resType = (resourceType || '').toLowerCase();
+
+      try {
+        // 1. NEVER block: Cloudflare Turnstile & verification platform
+        if (reqUrl.includes('challenges.cloudflare.com') || reqUrl.includes('cloudflare.com/cdn-cgi/challenge-platform')) {
+          await cdpSession.send('Fetch.continueRequest', { requestId }).catch(() => {});
+          return;
+        }
+
+        // 2. Block third-party ad iframes (replace with empty HTML)
+        if (resType === 'sub_frame' || resType === 'iframe') {
+          if (!reqUrl.includes('ouo.io') && !reqUrl.includes('ouo.press')) {
+            await cdpSession.send('Fetch.fulfillRequest', {
+              requestId,
+              responseCode: 200,
+              responseHeaders: [{ name: 'Content-Type', value: 'text/html' }],
+              body: EMPTY_HTML_STUB
+            }).catch(() => {});
+            return;
+          }
+        }
+
+        // 3. Block ALL media (video/audio streams) and fonts completely
+        const isMediaStream = reqUrl.includes('.mp4') || reqUrl.includes('.webm') || reqUrl.includes('.m3u8') || reqUrl.includes('.ts');
+        if (resType === 'media' || resType === 'font' || isMediaStream) {
+          await cdpSession.send('Fetch.failRequest', {
+            requestId,
+            errorReason: 'BlockedByClient'
+          }).catch(() => {});
+          return;
+        }
+
+        const isAdDomain = BLOCKED_DOMAINS_OUO.some(d => reqUrl.includes(d));
+        const isAdPattern = BLOCKED_PATTERNS_OUO.some(p => p.test(reqUrl));
+
+        // 4. Smart mock ad scripts (stub response — 0 bandwidth + satisfies anti-adblockers)
+        if (resType === 'script' && (isAdDomain || isAdPattern)) {
+          await cdpSession.send('Fetch.fulfillRequest', {
+            requestId,
+            responseCode: 200,
+            responseHeaders: [{ name: 'Content-Type', value: 'application/javascript' }],
+            body: Buffer.from(SMART_AD_SCRIPT_STUB).toString('base64')
+          }).catch(() => {});
+          return;
+        }
+
+        // 5. Smart mock ad XHR / fetch
+        if ((resType === 'xhr' || resType === 'fetch') && (isAdDomain || isAdPattern)) {
+          await cdpSession.send('Fetch.fulfillRequest', {
+            requestId,
+            responseCode: 200,
+            responseHeaders: [{ name: 'Content-Type', value: 'application/json' }],
+            body: Buffer.from('{"status":"ok","success":true}').toString('base64')
+          }).catch(() => {});
+          return;
+        }
+
+        // 6. Block/mock images (except Cloudflare/Turnstile)
+        if (resType === 'image') {
+          if (isAdDomain || isAdPattern || reqUrl.includes('pixel') || reqUrl.includes('beacon')) {
+            await cdpSession.send('Fetch.fulfillRequest', {
+              requestId,
+              responseCode: 200,
+              responseHeaders: [{ name: 'Content-Type', value: 'image/gif' }],
+              body: TRANSPARENT_1PX_GIF.toString('base64')
+            }).catch(() => {});
+            return;
+          }
+          // Block non-turnstile decorative/ad images
+          await cdpSession.send('Fetch.failRequest', {
+            requestId,
+            errorReason: 'BlockedByClient'
+          }).catch(() => {});
+          return;
+        }
+
+        trackerBytes += 400;
+        await cdpSession.send('Fetch.continueRequest', { requestId }).catch(() => {});
+      } catch (_) {
+        try { await cdpSession.send('Fetch.continueRequest', { requestId }).catch(() => {}); } catch (_) {}
+      }
     });
+
+    // Anti-Detection: Browser Profile Warming (Seeds cookies, history, cache before shortlink)
+    // SBR is a managed cloud browser where every byte is metered.
+    // Bypass warming on SBR by default to save 10-15 MB per click (enabled only with WARM_SBR=true)
+    const shouldWarmSbr = process.env.WARM_SBR === 'true' || (process.env.WARM_BROWSER === 'true' && !options.skipWarm);
+    if (shouldWarmSbr) {
+      await warmBrowserSession(page, {
+        count: options.warmCount || 1,
+        minDwell: options.warmMinDwell || 1000,
+        maxDwell: options.warmMaxDwell || 2500,
+        log
+      });
+    } else {
+      log(`⚡ [BW-Save] Bypassing browser warming on Scraping Browser (saved ~10MB SBR bandwidth)`);
+    }
 
     // Step 1: Navigate to initial shortlink
     const initialUrl = `https://ouo.io/${token}`;
     log(`[Step 1] Navigating to ${initialUrl}...`);
+    const organicReferer = getRandomOrganicReferrer(initialUrl);
+    if (organicReferer) {
+      log(`[Step 1] Setting organic referrer: ${organicReferer}`);
+      await page.setExtraHTTPHeaders({ 'Referer': organicReferer }).catch(() => {});
+    }
     await page.goto(initialUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await page.setExtraHTTPHeaders({}).catch(() => {});
 
     // Detect and solve Cloudflare challenge before looking for #form-captcha
     log(`[Step 1] Page loaded ("${await page.title().catch(() => '')}"). Checking for Cloudflare challenge...`);

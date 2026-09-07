@@ -20,10 +20,19 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const https = require('https');
+const zlib = require('zlib');
 const { URL } = require('url');
 const { HttpsProxyAgent } = require('https-proxy-agent');
+const { getRandomChromeUA } = require('./userAgent');
+const { getHttpGeoHeaders } = require('./geoSpoof');
+const { getRandomOrganicReferrer, ReferrerSession } = require('./referrer');
+const { getRandomTlsProfile, applyTlsFingerprint } = require('./tlsFingerprint');
 
 const PROXIES_FILE = path.join(__dirname, 'proxies.txt');
+
+let currentSessionUa = getRandomChromeUA();
+let currentSessionCountry = 'us';
+let currentSessionTls = getRandomTlsProfile();
 
 /**
  * Identify if a URL is a ShrinkMe shortlink
@@ -175,17 +184,29 @@ function makeRequest(targetUrl, options = {}, proxyAgent = null, tracker = { byt
     const isHttps = parsed.protocol === 'https:';
     const lib = isHttps ? https : http;
 
+    const ua = options.uaConfig || currentSessionUa;
+    const geoHeaders = getHttpGeoHeaders(options.country || currentSessionCountry);
+
     const reqHeaders = Object.assign({
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      'User-Agent': ua.userAgent,
       'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
-      'Accept-Language': 'en-US,en;q=0.9',
-      'Sec-Ch-Ua': '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
-      'Sec-Ch-Ua-Mobile': '?0',
-      'Sec-Ch-Ua-Platform': '"Windows"',
+      'Accept-Language': geoHeaders['Accept-Language'],
+      'Accept-Encoding': 'gzip, deflate, br',
+      'Sec-Ch-Ua': ua.secChUa,
+      'Sec-Ch-Ua-Mobile': ua.secChUaMobile || '?0',
+      'Sec-Ch-Ua-Platform': ua.secChUaPlatform,
       'Sec-Fetch-Dest': 'document',
       'Sec-Fetch-Mode': 'navigate',
       'Sec-Fetch-Site': 'cross-site'
     }, options.headers || {});
+
+    // Strip internal proxy headers before transmitting to target
+    for (const k of Object.keys(reqHeaders)) {
+      const lower = k.toLowerCase();
+      if (lower.startsWith('x-brd-') || lower.startsWith('x-luminati-') || lower === 'proxy-status' || lower === 'proxy-authorization') {
+        delete reqHeaders[k];
+      }
+    }
 
     if (options.body) {
       const bodyLen = Buffer.byteLength(options.body);
@@ -203,6 +224,11 @@ function makeRequest(targetUrl, options = {}, proxyAgent = null, tracker = { byt
       agent: proxyAgent || undefined,
       timeout: options.timeout || 20000
     };
+
+    // Apply randomized Chrome TLS/SSL fingerprint (JA3 / JA4 stealth)
+    if (isHttps) {
+      applyTlsFingerprint(reqOptions, options.tlsProfile || currentSessionTls);
+    }
 
     tracker.bytes += 500;
 
@@ -227,10 +253,32 @@ function makeRequest(targetUrl, options = {}, proxyAgent = null, tracker = { byt
         tracker.bytes += c.length;
       });
       res.on('end', () => {
-        const body = Buffer.concat(chunks).toString('utf8');
+        const rawBuffer = Buffer.concat(chunks);
+        let body = '';
+        const encoding = (res.headers['content-encoding'] || '').toLowerCase();
+        try {
+          if (encoding === 'gzip') {
+            body = zlib.gunzipSync(rawBuffer).toString('utf8');
+          } else if (encoding === 'deflate') {
+            body = zlib.inflateSync(rawBuffer).toString('utf8');
+          } else if (encoding === 'br') {
+            body = zlib.brotliDecompressSync(rawBuffer).toString('utf8');
+          } else {
+            body = rawBuffer.toString('utf8');
+          }
+        } catch (_) {
+          body = rawBuffer.toString('utf8');
+        }
         const brdErrCode = res.headers['x-brd-err-code'] || '';
         const brdErrMsg = res.headers['x-brd-err-msg'] || res.headers['x-brd-error'] || '';
         const proxyStatus = res.headers['proxy-status'] || '';
+
+        // Strip internal proxy headers from response
+        const sanitizedHeaders = Object.assign({}, res.headers);
+        delete sanitizedHeaders['x-brd-err-code'];
+        delete sanitizedHeaders['x-brd-err-msg'];
+        delete sanitizedHeaders['x-brd-error'];
+        delete sanitizedHeaders['proxy-status'];
 
         if (brdErrCode || proxyStatus.includes('destination_ip_unroutable') || proxyStatus.includes('client_10062')) {
           const detail = brdErrMsg || proxyStatus || 'destination_ip_unroutable';
@@ -240,7 +288,7 @@ function makeRequest(targetUrl, options = {}, proxyAgent = null, tracker = { byt
 
         safeResolve({
           statusCode: res.statusCode,
-          headers: res.headers,
+          headers: sanitizedHeaders,
           body: body
         });
       });
@@ -347,10 +395,19 @@ async function _expandShrinkmeOnce(shortlinkUrl, options = {}, attempt = 1) {
 
   log(`🚀 Starting expansion for token: ${token} (${shortlinkUrl}) [Attempt #${attempt}]`);
 
-  // Proxy Configuration
+  // Proxy Configuration with Pre-Flight Health Validation (1.5s timeout)
   const slotId = options.slotId || null;
   const excludeAccountIds = options.excludeAccountIds || [];
-  const proxyConfig = options.proxy || getProxy(options.country || null, slotId, excludeAccountIds);
+  let proxyConfig = options.proxy;
+  if (!proxyConfig) {
+    proxyConfig = await bdPool.getValidatedProxyConfig(options.country || null, slotId, excludeAccountIds, 3, 1500);
+    if (!proxyConfig) {
+      log(`[ShrinkMe] ⚠️ Pre-flight validation failed for all candidates; falling back to standard selection.`);
+      proxyConfig = getProxy(options.country || null, slotId, excludeAccountIds);
+    } else {
+      log(`[ShrinkMe] ⚡ Pre-flight proxy check PASSED in ${proxyConfig.preflight?.latencyMs || 0}ms [${proxyConfig.accountName}]`);
+    }
+  }
   let proxyAgent = null;
   if (proxyConfig && proxyConfig.proxy) {
     const p = proxyConfig.proxy;
@@ -360,9 +417,21 @@ async function _expandShrinkmeOnce(shortlinkUrl, options = {}, attempt = 1) {
 
   const tracker = { bytes: 0 };
 
-  // Fetch Proxy IP details
-  const ipInfo = await fetchProxyIp(proxyAgent, proxyConfig);
-  log(`🌍 Proxy Info: IP=${ipInfo.ip}, Country=${ipInfo.countryCode}, Source=${proxyConfig.source}`);
+  // Fetch Proxy IP details (use pre-flight data if already validated)
+  let ipInfo;
+  if (proxyConfig?.preflight?.data) {
+    const d = proxyConfig.preflight.data;
+    ipInfo = {
+      ip: d.ip || 'unknown',
+      country: d.country || proxyConfig.country || 'UNKNOWN',
+      countryCode: (d.country || proxyConfig.country || 'UNKNOWN').toUpperCase(),
+      city: d.geo ? d.geo.city : '',
+      latencyMs: proxyConfig.preflight.latencyMs || 0
+    };
+  } else {
+    ipInfo = await fetchProxyIp(proxyAgent, proxyConfig);
+  }
+  log(`🌍 Proxy Info: IP=${ipInfo.ip}, Country=${ipInfo.countryCode}, Source=${proxyConfig ? proxyConfig.source : 'Direct'}`);
 
   if (options.context) {
     options.context.proxyDetails = {
@@ -380,17 +449,30 @@ async function _expandShrinkmeOnce(shortlinkUrl, options = {}, attempt = 1) {
     };
   }
 
-  const cookieJar = new CookieJar();
-  cookieJar.set('ab', '2'); // Anti-adblock flag
+  // Initialize Session Stealth Context (UA, Geo & TLS Fingerprint)
+  currentSessionUa = options.uaConfig || getRandomChromeUA();
+  currentSessionCountry = options.country || 'us';
+  currentSessionTls = options.tlsProfile || getRandomTlsProfile();
+  log(`🔒 TLS Fingerprint: Profile="${currentSessionTls.name}", Curves="${currentSessionTls.ecdhCurve}"`);
+
+  // Initialize Referrer Session (Organic entry on first hop, carries forward across hops)
+  const referrerSession = new ReferrerSession(shortlinkUrl);
 
   // Step 1: Initial GET to ShrinkMe
   log(`[Step 1] Navigating to initial shortlink: ${shortlinkUrl}`);
+  const initialReferer = referrerSession.getReferrer();
+  const step1Headers = { 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' };
+  if (initialReferer) {
+    step1Headers['Referer'] = initialReferer;
+    log(`[Step 1] Setting organic referrer: ${initialReferer}`);
+  }
   const res1 = await makeRequest(shortlinkUrl, {
     method: 'GET',
-    headers: { 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' }
+    headers: step1Headers
   }, proxyAgent, tracker);
 
   cookieJar.setFromHeaders(res1.headers);
+  referrerSession.navigate(shortlinkUrl, 'shortlink');
 
   // Extract next hop from page (themezon link.php)
   let safelinkUrl = '';
@@ -401,49 +483,61 @@ async function _expandShrinkmeOnce(shortlinkUrl, options = {}, attempt = 1) {
     safelinkUrl = `https://themezon.net/link.php?link=${encodeURIComponent(token)}`;
   }
 
-  log(`[Step 2] Navigating to WP SafeLink gateway: ${safelinkUrl}`);
+  const safelinkReferer = referrerSession.getReferrer();
+  log(`[Step 2] Navigating to WP SafeLink gateway: ${safelinkUrl} (Referer: ${safelinkReferer || 'direct'})`);
+  const safelinkHeaders = {
+    'Cookie': cookieJar.getCookieString()
+  };
+  if (safelinkReferer) {
+    safelinkHeaders['Referer'] = safelinkReferer;
+  }
   const res2 = await makeRequest(safelinkUrl, {
     method: 'GET',
-    headers: {
-      'Referer': shortlinkUrl,
-      'Cookie': cookieJar.getCookieString()
-    }
+    headers: safelinkHeaders
   }, proxyAgent, tracker);
 
   cookieJar.setFromHeaders(res2.headers);
   // Ensure token cookie 'tp' is present
   cookieJar.set('tp', token);
+  referrerSession.navigate(safelinkUrl, 'safelink_gateway');
 
   // Extract Blog 1 URL
   let blog1 = extractRedirectUrl(res2.body);
   if (!blog1 || blog1.includes('redirect_to=random')) {
     log(`[Step 2] Resolving random redirect destination...`);
+    const rndHeaders = {
+      'Cookie': cookieJar.getCookieString()
+    };
+    if (referrerSession.getReferrer()) {
+      rndHeaders['Referer'] = referrerSession.getReferrer();
+    }
     const resRnd = await makeRequest('https://themezon.net/?redirect_to=random', {
       method: 'GET',
-      headers: {
-        'Referer': safelinkUrl,
-        'Cookie': cookieJar.getCookieString()
-      }
+      headers: rndHeaders
     }, proxyAgent, tracker);
 
     blog1 = resRnd.headers['location'] || blog1;
     cookieJar.setFromHeaders(resRnd.headers);
+    referrerSession.navigate('https://themezon.net/?redirect_to=random', 'safelink_random');
   }
 
   if (!blog1) {
     throw new Error('Failed to extract Blog 1 URL from WP SafeLink gateway');
   }
 
+  // The browser now lands on Blog 1
+  referrerSession.navigate(blog1, 'blog_1');
   log(`[Step 2] Extracted Blog 1 URL: ${blog1}`);
 
   // Step 3: POST newwpsafelink form to get Blog 2
-  log(`[Step 3] Submitting newwpsafelink=${token} to get Blog 2...`);
+  const post3Referer = referrerSession.getReferrer();
+  log(`[Step 3] Submitting newwpsafelink=${token} to get Blog 2... (Referer: ${post3Referer || 'direct'})`);
   const formPayload = `newwpsafelink=${encodeURIComponent(token)}`;
   const res3 = await makeRequest('https://themezon.net/?redirect_to=random', {
     method: 'POST',
     body: formPayload,
     headers: {
-      'Referer': blog1,
+      'Referer': post3Referer,
       'Cookie': cookieJar.getCookieString(),
       'Content-Type': 'application/x-www-form-urlencoded'
     }
@@ -455,21 +549,25 @@ async function _expandShrinkmeOnce(shortlinkUrl, options = {}, attempt = 1) {
     throw new Error('Failed to resolve Blog 2 redirect location');
   }
 
+  // Follow redirect to Blog 2
+  referrerSession.navigate(blog2, 'blog_2');
   log(`[Step 3] Resolved Blog 2 URL: ${blog2}`);
 
-  // Step 4: POST newwpsafelink to Blog 2 to extract mrproblogger URL
-  log(`[Step 4] Submitting newwpsafelink=${token} on Blog 2...`);
+  // Step 4: POST newwpsafelink on Blog 2 to extract mrproblogger URL
+  const post4Referer = referrerSession.getReferrer();
+  log(`[Step 4] Submitting newwpsafelink=${token} on Blog 2... (Referer: ${post4Referer || 'direct'})`);
   const res4 = await makeRequest(blog2, {
     method: 'POST',
     body: formPayload,
     headers: {
-      'Referer': blog1,
+      'Referer': post4Referer,
       'Cookie': cookieJar.getCookieString(),
       'Content-Type': 'application/x-www-form-urlencoded'
     }
   }, proxyAgent, tracker);
 
   cookieJar.setFromHeaders(res4.headers);
+  referrerSession.navigate(blog2, 'blog_2_submitted');
 
   // Look for next destination inside #nextPage or with token
   const nextPageMatch = res4.body.match(/id=["']nextPage["'][^>]*>[\s\S]*?href=["'](https?:\/\/[^"']+)["']/i);
@@ -488,20 +586,26 @@ async function _expandShrinkmeOnce(shortlinkUrl, options = {}, attempt = 1) {
   log(`[Step 4] Extracted AdLinkFly final landing URL: ${mrproUrl}`);
 
   // Step 5: GET destination shortlink landing page (en.mrproblogger.com)
-  log(`[Step 5] Navigating to final landing page: ${mrproUrl}`);
+  const mrproReferer = referrerSession.getReferrer();
+  log(`[Step 5] Navigating to final landing page: ${mrproUrl} (Referer: ${mrproReferer || 'direct'})`);
   const mrproCookieJar = new CookieJar();
   mrproCookieJar.set('ab', '2'); // Anti-adblock
 
+  const mrproHeaders = {
+    'Cookie': mrproCookieJar.getCookieString()
+  };
+  if (mrproReferer) {
+    mrproHeaders['Referer'] = mrproReferer;
+  }
+
   const res5 = await makeRequest(mrproUrl, {
     method: 'GET',
-    headers: {
-      'Referer': blog2,
-      'Cookie': mrproCookieJar.getCookieString()
-    }
+    headers: mrproHeaders
   }, proxyAgent, tracker);
 
   mrproCookieJar.setFromHeaders(res5.headers);
   mrproCookieJar.set('ab', '2');
+  referrerSession.navigate(mrproUrl, 'mrpro_final_page');
 
   // Extract #go-link form
   const formMatch = res5.body.match(/<form[^>]*id=["']go-link["'][^>]*>([\s\S]*?)<\/form>/i);
@@ -522,9 +626,12 @@ async function _expandShrinkmeOnce(shortlinkUrl, options = {}, attempt = 1) {
   // Extract timer counter value (default 12s on mrproblogger)
   const counterMatch = res5.body.match(/"counter_value"\s*:\s*"?(\d+)"?/);
   const waitSeconds = counterMatch ? parseInt(counterMatch[1], 10) : 12;
-  const waitMs = Math.max(3000, (waitSeconds + 1) * 1000);
+  const rawWaitMs = Math.max(3000, (waitSeconds + 1) * 1000);
+  // Stochastic jitter (±20%) to break predictable timer loops
+  const waitJitter = Math.floor(rawWaitMs * (Math.random() * 0.4 - 0.2));
+  const waitMs = Math.max(2500, rawWaitMs + waitJitter);
 
-  log(`⏳ Waiting ${waitMs / 1000}s (AdLinkFly timer counter)...`);
+  log(`⏳ Waiting ${(waitMs / 1000).toFixed(1)}s (AdLinkFly timer counter + jitter)...`);
   await new Promise(resolve => setTimeout(resolve, waitMs));
 
   // Step 6: POST form to /links/go
@@ -535,17 +642,21 @@ async function _expandShrinkmeOnce(shortlinkUrl, options = {}, attempt = 1) {
     goAction = `${mrproOrigin}${goAction.startsWith('/') ? '' : '/'}${goAction}`;
   }
 
-  log(`[Final Step] POSTing form to ${goAction}...`);
+  const goReferer = referrerSession.getReferrer();
+  log(`[Final Step] POSTing form to ${goAction}... (Referer: ${goReferer || 'direct'})`);
   const goPayload = postParams.toString();
+  const goHeaders = {
+    'X-Requested-With': 'XMLHttpRequest',
+    'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+    'Cookie': mrproCookieJar.getCookieString()
+  };
+  if (goReferer) {
+    goHeaders['Referer'] = goReferer;
+  }
   const goRes = await makeRequest(goAction, {
     method: 'POST',
     body: goPayload,
-    headers: {
-      'Referer': mrproUrl,
-      'X-Requested-With': 'XMLHttpRequest',
-      'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-      'Cookie': mrproCookieJar.getCookieString()
-    }
+    headers: goHeaders
   }, proxyAgent, tracker);
 
   let jsonResult;
@@ -567,13 +678,15 @@ async function _expandShrinkmeOnce(shortlinkUrl, options = {}, attempt = 1) {
 
   log(`🎉 SUCCESS! Resolved in ${(durationMs / 1000).toFixed(1)}s: ${destinationUrl} (Bandwidth: ${bandwidthKB} KB)`);
 
+  const baseProxyDetails = options.context?.proxyDetails || {};
   const proxyDetails = {
+    ...baseProxyDetails,
     ip: ipInfo.ip,
     country: ipInfo.country,
     countryCode: ipInfo.countryCode,
     city: ipInfo.city || '',
-    source: proxyConfig.source,
-    sessionId: proxyConfig.sessionId || '',
+    source: proxyConfig ? proxyConfig.source : (baseProxyDetails.source || 'Direct'),
+    sessionId: proxyConfig ? proxyConfig.sessionId : (baseProxyDetails.sessionId || ''),
     latencyMs: ipInfo.latencyMs || 0,
     bandwidthKB: parseFloat(bandwidthKB)
   };
