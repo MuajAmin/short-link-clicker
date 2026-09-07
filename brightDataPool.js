@@ -584,6 +584,72 @@ function fetchBalance(token) {
 }
 
 /**
+ * Fetches active zones for a Bright Data account
+ * @param {string} token
+ * @returns {Promise<Array<{ name: string, type: string }> | null>}
+ */
+function fetchActiveZones(token) {
+  if (!token) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const req = https.request({
+      host: 'api.brightdata.com',
+      path: '/zone/get_active_zones',
+      method: 'GET',
+      headers: { 'Authorization': `Bearer ${token}` },
+      timeout: 8000
+    }, (res) => {
+      let data = '';
+      res.on('data', chunk => data += chunk);
+      res.on('end', () => {
+        if (res.statusCode !== 200) { resolve(null); return; }
+        try { resolve(JSON.parse(data)); } catch (_) { resolve(null); }
+      });
+    });
+    req.on('error', () => resolve(null));
+    req.on('timeout', () => { req.destroy(); resolve(null); });
+    req.end();
+  });
+}
+
+/**
+ * Fetches this month's cost for a specific zone
+ * @param {string} token
+ * @param {string} zoneName
+ * @returns {Promise<{ cost: number, range: object } | null>}
+ */
+function fetchZoneCost(token, zoneName) {
+  if (!token || !zoneName) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const req = https.request({
+      host: 'api.brightdata.com',
+      path: `/zone/cost?zone=${encodeURIComponent(zoneName)}`,
+      method: 'GET',
+      headers: { 'Authorization': `Bearer ${token}` },
+      timeout: 8000
+    }, (res) => {
+      let data = '';
+      res.on('data', chunk => data += chunk);
+      res.on('end', () => {
+        if (res.statusCode !== 200) { resolve(null); return; }
+        try {
+          const parsed = JSON.parse(data);
+          // Extract back_m0 (current month) from the first customer key
+          const custKey = Object.keys(parsed)[0];
+          if (custKey && parsed[custKey].back_m0) {
+            resolve(parsed[custKey].back_m0);
+          } else {
+            resolve(null);
+          }
+        } catch (_) { resolve(null); }
+      });
+    });
+    req.on('error', () => resolve(null));
+    req.on('timeout', () => { req.destroy(); resolve(null); });
+    req.end();
+  });
+}
+
+/**
  * Checks live balances for all accounts with configured Admin API tokens
  * Automatically marks accounts with zero balance as unhealthy.
  * @returns {Promise<Array<{ id: number, name: string, balance: number|null, isHealthy: boolean, failReason: string }>>}
@@ -596,16 +662,34 @@ async function checkAllAccountBalances() {
     let bal = null;
     let credit = null;
     let pendingCosts = null;
+    let zoneCosts = [];
     if (acc.apiToken) {
       const data = await fetchBalance(acc.apiToken);
       if (data && typeof data.balance === 'number') {
         bal = data.balance;
         credit = typeof data.credit === 'number' ? data.credit : null;
         pendingCosts = typeof data.pending_costs === 'number' ? data.pending_costs : null;
+
+        // Fetch per-zone costs
+        try {
+          const zones = await fetchActiveZones(acc.apiToken);
+          if (Array.isArray(zones)) {
+            for (const z of zones) {
+              const costData = await fetchZoneCost(acc.apiToken, z.name);
+              zoneCosts.push({
+                zone: z.name,
+                type: z.type,
+                cost: costData && typeof costData.cost === 'number' ? costData.cost : 0
+              });
+            }
+          }
+        } catch (_) { /* ignore zone cost errors */ }
+
         const health = accountHealth.get(acc.id) || {};
         health.balance = bal;
         health.credit = credit;
         health.pendingCosts = pendingCosts;
+        health.zoneCosts = zoneCosts;
         accountHealth.set(acc.id, health);
 
         // If balance is 0 or negative, automatically mark failed
@@ -622,6 +706,7 @@ async function checkAllAccountBalances() {
       balance: bal,
       credit: credit,
       pendingCosts: pendingCosts,
+      zoneCosts: zoneCosts,
       isHealthy: currentHealth ? (currentHealth.isHealthy !== false) : true,
       failReason: currentHealth ? currentHealth.failReason : ''
     });
@@ -648,6 +733,7 @@ function getAccountHealthStatus() {
       balance: health.balance !== undefined ? health.balance : null,
       credit: health.credit !== undefined ? health.credit : null,
       pendingCosts: health.pendingCosts !== undefined ? health.pendingCosts : null,
+      zoneCosts: Array.isArray(health.zoneCosts) ? health.zoneCosts : [],
       consecutiveFails: health.consecutiveFails || 0,
       failReason: health.failReason || '',
       cooldownMinutesRemaining: cooldownRemaining

@@ -898,9 +898,22 @@ ${statusIcon} <b>Status:</b> <code>${statusText}</code>  •  <b>Attempt:</b> <c
           ? `
    ⏳ <b>Pending:</b>  <code>$${acc.pendingCosts.toFixed(2)}</code>` : '';
 
+        // ── Per-zone cost breakdown (this month) ──
+        let zoneCostBlock = '';
+        if (Array.isArray(acc.zoneCosts) && acc.zoneCosts.length > 0) {
+          const zoneLines = acc.zoneCosts.map(z => {
+            const icon = z.zone.includes('browser') ? '🌐' : '🔌';
+            return `   ${icon} <code>${z.zone}</code>:  <code>$${z.cost.toFixed(2)}</code>`;
+          }).join('\n');
+          zoneCostBlock = `
+
+   📋 <b>This Month Cost</b>
+${zoneLines}`;
+        }
+
         return `${healthDot} <b>${acc.name}</b>  ·  <code>${statusTag}</code>${failLine}
 
-   💵 <b>Balance:</b>  <code>$${acc.balance.toFixed(2)}</code>${pendingLine}${creditBlock}`;
+   💵 <b>Balance:</b>  <code>$${acc.balance.toFixed(2)}</code>${pendingLine}${zoneCostBlock}${creditBlock}`;
       }).join('\n\n─────────────────────\n\n');
 
       // ── Total Summary ──
