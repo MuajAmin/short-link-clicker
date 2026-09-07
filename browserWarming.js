@@ -145,6 +145,12 @@ async function warmBrowserSession(page, options = {}) {
 
   const cookies = (typeof page.cookies === 'function') ? await page.cookies().catch(() => []) : [];
   log(`🔥 [Warming] Pre-run warming complete. Browser profile seeded with ${cookies.length} cookies, cache & history.`);
+
+  // Stop any lingering in-flight requests from warming targets before target shortlink navigation begins
+  await page.evaluate(() => {
+    try { window.stop(); } catch (_) {}
+  }).catch(() => {});
+  await sleep(500);
 }
 
 module.exports = {

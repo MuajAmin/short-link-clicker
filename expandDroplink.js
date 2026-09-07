@@ -363,7 +363,7 @@ async function expandDroplink(shortlinkUrl, options = {}) {
   const excludeAccountIds = options.excludeAccountIds || [];
   let proxyConfig = options.proxy;
   if (!proxyConfig) {
-    proxyConfig = await bdPool.getValidatedProxyConfig(options.country || null, slotId, excludeAccountIds, 3, 1500);
+    proxyConfig = await bdPool.getValidatedProxyConfig(options.country || null, slotId, excludeAccountIds, 3, 5000);
     if (!proxyConfig) {
       log(`[Droplink] ⚠️ Pre-flight validation failed for all candidates; falling back to standard selection.`);
       proxyConfig = getProxy(options.country || null, slotId, excludeAccountIds);

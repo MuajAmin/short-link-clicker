@@ -221,7 +221,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     if (options.proxy) {
       proxyResult = { proxy: options.proxy, source: 'custom', country: 'CUSTOM', sessionId: 'custom', accountId: null };
     } else {
-      proxyResult = await bdPool.getValidatedProxyConfig(targetCountry, slotId, excludeAccountIds, 3, 1500);
+      proxyResult = await bdPool.getValidatedProxyConfig(targetCountry, slotId, excludeAccountIds, 3, 5000);
       if (!proxyResult) {
         log(`[Engine] ⚠️ Pre-flight check failed for all candidate accounts; falling back to standard selection.`);
         proxyResult = getProxy(targetCountry, slotId, excludeAccountIds);
@@ -557,6 +557,13 @@ async function expandGplinks(shortlinkUrl, options = {}) {
           const type = (resourceType || '').toLowerCase();
 
           try {
+            // 0. NEVER block: Main document navigation requests
+            if (type === 'document') {
+              allowedRequestsCount++;
+              await cdpClient.send('Fetch.continueRequest', { requestId }).catch(() => {});
+              return;
+            }
+
             // 1. NEVER block: Cloudflare Turnstile & challenges
             if (url.includes('challenges.cloudflare.com') || url.includes('cloudflare.com/cdn-cgi/challenge-platform')) {
               allowedRequestsCount++;
@@ -846,8 +853,9 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       const type = req.resourceType();
       const url = req.url().toLowerCase();
 
-      // 0. NEVER block: Main document navigation requests
-      if (type === 'document') {
+      // 0. NEVER block: Main document and navigation requests
+      const isNav = (typeof req.isNavigationRequest === 'function' && req.isNavigationRequest()) || type === 'document';
+      if (isNav) {
         allowedRequestsCount++;
         req.continue().catch(() => {});
         return;
@@ -864,18 +872,18 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       if (url.includes('gplinks.co') || url.includes('gplinks.com')) {
         if (type === 'media' || type === 'font') {
           blockedRequestsCount++;
-          req.abort('blockedbyclient');
+          req.abort('aborted').catch(() => {});
           return;
         }
         allowedRequestsCount++;
-        req.continue();
+        req.continue().catch(() => {});
         return;
       }
 
       // 3. Block ALL video/audio media and web fonts everywhere (huge data savings!)
       if (type === 'media' || type === 'font') {
         blockedRequestsCount++;
-        req.abort('blockedbyclient');
+        req.abort('aborted').catch(() => {});
         return;
       }
 
@@ -886,7 +894,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       // 5. Always permit WordPress shortlink flow plugin scripts and endpoints
       if (url.includes('gpf') || url.includes('gplinks') || url.includes('jquery')) {
         allowedRequestsCount++;
-        req.continue();
+        req.continue().catch(() => {});
         return;
       }
 
@@ -921,7 +929,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       if (type === 'image') {
         if (url.includes('cloudflare') || url.includes('turnstile')) {
           allowedRequestsCount++;
-          req.continue();
+          req.continue().catch(() => {});
           return;
         }
         if (isAdDomain || isAdPattern || url.includes('pixel') || url.includes('beacon')) {
@@ -935,7 +943,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
         }
         // Block heavy article images directly (safe from anti-adblockers)
         blockedRequestsCount++;
-        req.abort('blockedbyclient');
+        req.abort('aborted').catch(() => {});
         return;
       }
 
@@ -1034,7 +1042,13 @@ async function expandGplinks(shortlinkUrl, options = {}) {
         throw new Error(`Proxy error: ${latestIpInfo.error}`);
       }
       const cur = page.url();
-      if (!cur.includes('about:blank') && !cur.startsWith('chrome-error://') && cur !== gateBypassUrl) {
+      const isWarmingDomain = cur.includes('duckduckgo.com') ||
+                              cur.includes('news.ycombinator.com') ||
+                              cur.includes('wikipedia.org') ||
+                              cur.includes('google.com') ||
+                              cur.includes('youtube.com') ||
+                              cur.includes('reddit.com');
+      if (!cur.includes('about:blank') && !cur.startsWith('chrome-error://') && cur !== gateBypassUrl && !isWarmingDomain) {
         log('Page already in redirect chain despite goto event error:', cur);
       } else {
         throw navErr;

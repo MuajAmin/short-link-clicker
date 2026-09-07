@@ -714,7 +714,7 @@ async function runSlot(slotId) {
       const CLICK_TIMEOUT_MS = 270000;
       const failedAccountIds = [];
 
-      const attemptExpand = async (countryToUse = targetCountry) => {
+      const attemptExpand = async (countryToUse = targetCountry, overrideMode = null) => {
         let timeoutHandle;
         const timeoutPromise = new Promise((_, reject) => {
           timeoutHandle = setTimeout(() => reject(new Error('Click resolution timed out after 270s')), CLICK_TIMEOUT_MS);
@@ -726,7 +726,7 @@ async function runSlot(slotId) {
             context: expandContext,
             country: countryToUse,
             slotId,
-            mode: slotEngineMode,
+            mode: overrideMode || slotEngineMode,
             excludeAccountIds: failedAccountIds
           }),
           timeoutPromise
@@ -827,17 +827,32 @@ async function runSlot(slotId) {
             }
             logWarning(`[Slot #${slotId}] Attempt failed on ${currentLink} (${firstErr.message}). Retrying once with fresh session in 5s...`);
             await slotSleep(slotId, 5000);
+
+            // Failover engine on Turnstile solver failure: if Cloud API failed Turnstile, try Local Chromium + Real-Browser
+            let retryEngine = initialEngine;
+            let retryEngineMode = initialEngineMode;
+            let retryModeArg = slotEngineMode;
+
+            if ((firstErr.message.includes('Turnstile solver failed') || firstErr.message.includes('resolve_fail')) && !isOuo(currentLink)) {
+              if (initialEngine === 'Browser API' || slotEngineMode === 'dual' || slotEngineMode === 'scraping_browser') {
+                retryEngine = 'Proxy';
+                retryEngineMode = 'proxy';
+                retryModeArg = 'local';
+                logWarning(`[Slot #${slotId}] Cloud Turnstile solver failed on ${currentLink}. Failing over to Local Chromium + Real-Browser for retry...`);
+              }
+            }
+
             expandContext = {
               proxyDetails: {
                 country: targetCountry || 'ANY',
                 countryCode: targetCountry || 'ANY',
-                mode: initialEngineMode,
-                engine: initialEngine,
-                ip: initialEngine === 'Browser API' ? 'ScrapingBrowser' : 'Pending...'
+                mode: retryEngineMode,
+                engine: retryEngine,
+                ip: retryEngine === 'Browser API' ? 'ScrapingBrowser' : 'Pending...'
               }
             };
             targetCountry = allocateCountryForSlot(slotId);
-            expandOutput = await attemptExpand(targetCountry);
+            expandOutput = await attemptExpand(targetCountry, retryModeArg);
           } else {
             throw firstErr;
           }
