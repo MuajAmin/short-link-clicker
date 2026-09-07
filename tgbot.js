@@ -239,7 +239,7 @@ class TelegramBot {
   getMainMenuText() {
     const s = this.stats;
     const uptime = s ? formatDuration(Date.now() - s.startTime) : 'N/A';
-    const state = s ? (s.currentStatus.state || 'UNKNOWN') : 'OFFLINE';
+    const state = (s && s.currentStatus && s.currentStatus.state) ? s.currentStatus.state : (s ? 'ACTIVE' : 'OFFLINE');
 
     const stateIcon = {
       'STARTING': '🔄', 'RESOLVING': '⚡', 'SLEEPING': '💤',
@@ -254,20 +254,19 @@ class TelegramBot {
     const modeLabel = browserMode === 'scraping_browser' ? '☁️ Cloud API' : '🖥️ Local';
 
     return `\
-┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃   🤖 <b>AutoClicker Control Panel</b>   ┃
-┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+🤖 <b>AutoClicker Pro</b> • <i>Control Center</i>
+━━━━━━━━━━━━━━━━━━━━
 
-${stateIcon} <b>Status:</b> ${state}  ·  ⏰ ${uptime}
+${stateIcon} <b>Status:</b> <code>${state}</code>  •  ⏱️ <code>${uptime}</code>
 
-┌─── 📊 <b>Quick Stats</b> ───┐
-│ ✅ <b>${formatNumber(successClicks)}</b> success
-│ ❌ <b>${formatNumber(s ? s.failures : 0)}</b> failed
-│ 📈 <b>${rate}%</b> success rate
-│ ⚡ <b>${concurrency}x</b> slots · ${modeLabel}
-└────────────────────────┘
+📊 <b>Quick Statistics:</b>
+├ ✅ <b>Success:</b> <code>${formatNumber(successClicks)}</code> (<code>${rate}%</code>)
+├ ❌ <b>Failed:</b> <code>${formatNumber(s ? s.failures : 0)}</code>
+├ 🎯 <b>Total:</b> <code>${formatNumber(totalClicks)} clicks</code>
+├ ⚡ <b>Workers:</b> <code>${concurrency} slots</code>
+└ 🌐 <b>Engine:</b> <code>${modeLabel}</code>
 
-<i>⬇️ Select an option below:</i>`;
+<i>Select an option below to manage:</i>`;
   }
 
   getMainMenuKeyboard() {
@@ -305,14 +304,15 @@ ${stateIcon} <b>Status:</b> ${state}  ·  ⏰ ${uptime}
     const rateStr = rate.toFixed(1);
     const bar = getProgressBar(rate);
 
-    const avgSec = s.durations.length > 0
-      ? (s.durations.reduce((a, b) => a + b, 0) / s.durations.length / 1000).toFixed(1)
+    const durations = s.durations || [];
+    const avgSec = durations.length > 0
+      ? (durations.reduce((a, b) => a + b, 0) / durations.length / 1000).toFixed(1)
       : '0.0';
 
     // Country distribution
-    const countryEntries = Object.entries(s.countryStats).sort((a, b) => b[1] - a[1]);
+    const countryEntries = Object.entries(s.countryStats || {}).sort((a, b) => b[1] - a[1]);
     const topCountries = countryEntries.slice(0, 8)
-      .map(([code, count]) => `  ${getCountryFlag(code)} ${COUNTRY_NAMES[code] || code}: <b>${count}</b>`)
+      .map(([code, count]) => `  ${getCountryFlag(code)} ${COUNTRY_NAMES[code] || code}: <code>${count}</code>`)
       .join('\n');
 
     const memMb = (process.memoryUsage().rss / (1024 * 1024)).toFixed(1);
@@ -322,29 +322,26 @@ ${stateIcon} <b>Status:</b> ${state}  ·  ⏰ ${uptime}
     const clicksPerHour = hoursRunning > 0 ? (s.totalAttempts / hoursRunning).toFixed(1) : '0.0';
 
     return `\
-╔══════════════════════════════════════╗
-║     📊 <b>PERFORMANCE DASHBOARD</b>        ║
-╚══════════════════════════════════════╝
+📊 <b>Performance Dashboard</b>
+━━━━━━━━━━━━━━━━━━━━
 
-⏰ <b>Session Duration:</b> ${uptime}
-🚀 <b>Clicks/Hour:</b> ${clicksPerHour}
+⏱️ <b>Uptime:</b> <code>${uptime}</code>  •  🚀 <code>${clicksPerHour} clicks/hr</code>
 
-┌─────── <b>Click Statistics</b> ───────┐
-│ 🎯 Total:    <b>${formatNumber(s.totalAttempts)}</b>
-│ ✅ Success:  <b>${formatNumber(s.successes)}</b>
-│ ❌ Failed:   <b>${formatNumber(s.failures)}</b>
-│ ⚡ Avg Time: <b>${avgSec}s</b>/click
-└──────────────────────────────────┘
+📈 <b>Click Metrics:</b>
+├ 🎯 <b>Total Attempts:</b> <code>${formatNumber(s.totalAttempts)}</code>
+├ ✅ <b>Successful:</b> <code>${formatNumber(s.successes)}</code>
+├ ❌ <b>Failed:</b> <code>${formatNumber(s.failures)}</code>
+└ ⚡ <b>Avg Duration:</b> <code>${avgSec}s</code>/click
 
-📈 <b>Success Rate:</b>
-  ${bar} <b>${rateStr}%</b>
+🎯 <b>Success Rate:</b>
+${bar} <code>${rateStr}%</code>
 
-🌍 <b>Top Countries:</b>
-${topCountries || '  No data yet'}
+🌍 <b>Top Geographies:</b>
+${topCountries || '  <i>No traffic recorded yet</i>'}
 
-💾 <b>System:</b>
-  🧠 RAM: <b>${memMb} MB</b>
-  🔄 Cycle: <b>#${s.currentStatus.cycle || 1}</b> [${s.currentStatus.linkIndex || 0}/${s.currentStatus.totalLinks || 0}]`;
+💻 <b>System Health:</b>
+├ 🧠 <b>RAM Usage:</b> <code>${memMb} MB</code>
+└ 🔄 <b>Cycle:</b> <code>#${(s.currentStatus && s.currentStatus.cycle) || 1}</code> [${(s.currentStatus && s.currentStatus.linkIndex) || 0}/${(s.currentStatus && s.currentStatus.totalLinks) || 0}]`;
   }
 
   // ──── STATUS ────
@@ -355,21 +352,22 @@ ${topCountries || '  No data yet'}
     const uptime = formatDuration(Date.now() - s.startTime);
     const memMb = (process.memoryUsage().rss / (1024 * 1024)).toFixed(1);
 
-    let stateDesc = s.currentStatus.state;
+    const cs = s.currentStatus || {};
+    let stateDesc = cs.state || (s.isRunning ? 'ACTIVE' : 'IDLE');
     let stateEmoji = '🟢';
-    if (s.currentStatus.state === 'SLEEPING' && s.currentStatus.delayStartedAt) {
-      const elapsed = Math.floor((Date.now() - s.currentStatus.delayStartedAt) / 1000);
-      const rem = Math.max(0, s.currentStatus.delaySeconds - elapsed);
-      stateDesc = `SLEEPING (${rem}s remaining)`;
+    if (cs.state === 'SLEEPING' && cs.delayStartedAt) {
+      const elapsed = Math.floor((Date.now() - cs.delayStartedAt) / 1000);
+      const rem = Math.max(0, (cs.delaySeconds || 0) - elapsed);
+      stateDesc = `Delay (${rem}s remaining)`;
       stateEmoji = '💤';
-    } else if (s.currentStatus.state === 'RESOLVING') {
+    } else if (cs.state === 'RESOLVING') {
       stateEmoji = '⚡';
-    } else if (s.currentStatus.state === 'PAUSED') {
+    } else if (cs.state === 'PAUSED') {
       stateEmoji = '⏸️';
     }
 
-    const currentLink = s.currentStatus.link
-      ? `<code>${s.currentStatus.link}</code>`
+    const currentLink = cs.link
+      ? `<code>${cs.link}</code>`
       : '<i>None</i>';
 
     const rate = s.totalAttempts > 0
@@ -378,7 +376,7 @@ ${topCountries || '  No data yet'}
 
     let slotsSection = '';
     if (s.slots && s.slots.length > 0) {
-      slotsSection = `\n┌────── <b>Worker Slots (${s.slots.length}x)</b> ──────┐\n` + s.slots.map(slot => {
+      slotsSection = `\n⚡ <b>Active Worker Slots (<code>${s.slots.length}x</code>):</b>\n` + s.slots.map(slot => {
         let slotStateDesc = slot.state;
         let slotEmoji = '🟢';
         if (slot.state === 'SLEEPING' && slot.delayStartedAt) {
@@ -398,24 +396,23 @@ ${topCountries || '  No data yet'}
         }
         const modeTag = slot.mode === 'local' ? ' [🖥️ Proxy]' : (slot.mode === 'scraping_browser' ? ' [☁️ SBR]' : '');
         const shortLink = slot.link ? (slot.link.length > 30 ? slot.link.slice(0, 27) + '...' : slot.link) : 'None';
-        return `│ <b>Slot #${slot.id}</b>: ${slotEmoji} ${slotStateDesc}${modeTag}\n│   └ <code>${shortLink}</code>`;
-      }).join('\n') + '\n└──────────────────────────────┘\n';
+        return `<b>Slot #${slot.id}</b> ${slotEmoji} <code>${slotStateDesc}</code>${modeTag}\n└ <code>${shortLink}</code>`;
+      }).join('\n\n') + '\n';
     }
 
     return `\
-╔══════════════════════════════════════╗
-║        🟢 <b>LIVE STATUS</b>                ║
-╚══════════════════════════════════════╝
+🟢 <b>Live Worker Status</b>
+━━━━━━━━━━━━━━━━━━━━
 ${slotsSection}
-${stateEmoji} <b>Overall State:</b> ${stateDesc}
-🔄 <b>Cycle:</b> #${s.currentStatus.cycle || 1}
-📎 <b>Progress:</b> Link ${s.currentStatus.linkIndex || 0} of ${s.currentStatus.totalLinks || 0}
+${stateEmoji} <b>Global State:</b> <code>${stateDesc}</code>
+🔄 <b>Cycle:</b> <code>#${cs.cycle || 1}</code>  •  📎 <b>Progress:</b> <code>${cs.linkIndex || 0} / ${cs.totalLinks || 0}</code>
 
-├ ⏰ <b>Uptime:</b> ${uptime}
-├ 🎯 <b>Total:</b> ${formatNumber(s.totalAttempts)} clicks
-├ ✅ <b>Success:</b> ${formatNumber(s.successes)} (${rate}%)
-├ ❌ <b>Failed:</b> ${formatNumber(s.failures)}
-└ 🧠 <b>Memory:</b> ${memMb} MB`;
+📊 <b>Session Telemetry:</b>
+├ ⏱️ <b>Uptime:</b> <code>${uptime}</code>
+├ 🎯 <b>Total Clicks:</b> <code>${formatNumber(s.totalAttempts)}</code>
+├ ✅ <b>Success Rate:</b> <code>${rate}%</code> (<code>${formatNumber(s.successes)}</code>/<code>${formatNumber(s.totalAttempts)}</code>)
+├ ❌ <b>Failures:</b> <code>${formatNumber(s.failures)}</code>
+└ 🧠 <b>Memory:</b> <code>${memMb} MB</code>`;
   }
 
   // ──── LINKS MENU ────
@@ -426,11 +423,10 @@ ${stateEmoji} <b>Overall State:</b> ${stateDesc}
       : '  <i>No links configured</i>';
 
     return `\
-╔══════════════════════════════════════╗
-║        🔗 <b>LINK MANAGER</b>               ║
-╚══════════════════════════════════════╝
+🔗 <b>Link Manager</b>
+━━━━━━━━━━━━━━━━━━━━
 
-📂 <b>Active Links (${links.length}):</b>
+📂 <b>Active Target Links (<code>${links.length}</code>):</b>
 ${list}
 
 <i>Use the buttons below to manage links:</i>`;
@@ -458,20 +454,19 @@ ${list}
   // ──── WORKER CONTROL ────
   getWorkerControlText() {
     const s = this.stats;
-    const state = s ? s.currentStatus.state : 'UNKNOWN';
+    const state = (s && s.currentStatus && s.currentStatus.state) ? s.currentStatus.state : 'UNKNOWN';
     const stateEmoji = {
       'SLEEPING': '💤', 'RESOLVING': '⚡', 'PAUSED': '⏸️',
       'STARTING': '🔄', 'NO_LINKS': '📭'
     }[state] || '🟢';
 
     return `\
-╔══════════════════════════════════════╗
-║       🎮 <b>WORKER CONTROL</b>              ║
-╚══════════════════════════════════════╝
+🎮 <b>Worker Engine Control</b>
+━━━━━━━━━━━━━━━━━━━━
 
-${stateEmoji} <b>Current State:</b> ${state}
+${stateEmoji} <b>Current State:</b> <code>${state}</code>
 
-<i>Choose an action:</i>`;
+<i>Choose an action to manage worker processes:</i>`;
   }
 
   getWorkerControlKeyboard() {
@@ -514,32 +509,27 @@ ${stateEmoji} <b>Current State:</b> ${state}
     const brdCountries = (process.env.BRD_BROWSER_COUNTRIES || '').split(',').filter(Boolean).length;
 
     return `\
-┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃        ⚙️ <b>SETTINGS CENTER</b>         ┃
-┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+⚙️ <b>Settings & Preferences</b>
+━━━━━━━━━━━━━━━━━━━━
 
-┌─── ⚡ <b>Performance</b> ───┐
-│ ⏳ Delay: <b>${minDelay}s — ${maxDelay}s</b>
-│ 🔀 Concurrency: <b>${concurrency} slots</b>
-└────────────────────────┘
+⚡ <b>Performance:</b>
+├ ⏳ <b>Delay Range:</b> <code>${minDelay}s — ${maxDelay}s</code>
+└ 🔀 <b>Concurrency:</b> <code>${concurrency} worker slots</code>
 
-┌─── ${modeEmoji} <b>Engine</b> ───┐
-│ 🌐 Mode: <b>${modeLabel}</b>
-└────────────────────────┘
+${modeEmoji} <b>Execution Engine:</b>
+└ 🌐 <b>Active Mode:</b> <code>${modeLabel}</code>
 
-┌─── 🛡️ <b>ISP Proxy</b> ───┐
-│ 🏠 Host: <code>${proxyHost}</code>
-│ 📦 Zone: <b>${proxyZone}</b>
-│ 🌍 Countries: <b>${proxyCountries}</b>
-└────────────────────────┘
+🛡️ <b>ISP Proxy:</b>
+├ 🏠 <b>Host:</b> <code>${proxyHost}</code>
+├ 📦 <b>Zone:</b> <code>${proxyZone}</code>
+└ 🌍 <b>Countries:</b> <code>${proxyCountries} configured</code>
 
-┌─── ☁️ <b>Browser API</b> ───┐
-│ 🏠 Host: <code>${brdHost}</code>
-│ 📦 Zone: <b>${brdZone}</b>
-│ 🌍 Countries: <b>${brdCountries}</b>
-└────────────────────────┘
+☁️ <b>Scraping Browser API:</b>
+├ 🏠 <b>Host:</b> <code>${brdHost}</code>
+├ 📦 <b>Zone:</b> <code>${brdZone}</code>
+└ 🌍 <b>Countries:</b> <code>${brdCountries} configured</code>
 
-<i>⬇️ Tap to configure:</i>`;
+<i>Tap any button below to adjust settings:</i>`;
   }
 
   getSettingsKeyboard() {
@@ -575,23 +565,18 @@ ${stateEmoji} <b>Current State:</b> ${state}
     const maskedPass = password !== 'Not set' ? password.slice(0, 4) + '••••' + password.slice(-2) : 'Not set';
 
     return `\
-┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃    🛡️ <b>ISP PROXY CONFIGURATION</b>     ┃
-┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
-
+🛡️ <b>ISP Proxy Configuration</b>
+━━━━━━━━━━━━━━━━━━━━
 <i>Bright Data ISP Proxy (Local Mode)</i>
 
-┌─── Current Config ───┐
-│ 🏠 <b>Host:</b> <code>${host}</code>
-│ 🔌 <b>Port:</b> <code>${port}</code>
-│ 👤 <b>Username:</b>
-│    <code>${username}</code>
-│ 🔑 <b>Password:</b> <code>${maskedPass}</code>
-│ 🌍 <b>Countries:</b>
-│    <code>${countries}</code>
-└──────────────────────┘
+⚙️ <b>Parameters:</b>
+├ 🏠 <b>Host:</b> <code>${host}</code>
+├ 🔌 <b>Port:</b> <code>${port}</code>
+├ 👤 <b>Username:</b> <code>${username}</code>
+├ 🔑 <b>Password:</b> <code>${maskedPass}</code>
+└ 🌍 <b>Countries:</b> <code>${countries}</code>
 
-<i>⬇️ Tap a field to edit:</i>`;
+<i>Tap a field below to edit:</i>`;
   }
 
   getProxyConfigKeyboard() {
@@ -624,23 +609,18 @@ ${stateEmoji} <b>Current State:</b> ${state}
     const maskedPass = password !== 'Not set' ? password.slice(0, 4) + '••••' + password.slice(-2) : 'Not set';
 
     return `\
-┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃   ☁️ <b>BROWSER API CONFIGURATION</b>    ┃
-┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
-
+☁️ <b>Browser API Configuration</b>
+━━━━━━━━━━━━━━━━━━━━
 <i>Bright Data Scraping Browser (Cloud Mode)</i>
 
-┌─── Current Config ───┐
-│ 🏠 <b>Host:</b> <code>${host}</code>
-│ 🔌 <b>Port:</b> <code>${port}</code>
-│ 👤 <b>Username:</b>
-│    <code>${username}</code>
-│ 🔑 <b>Password:</b> <code>${maskedPass}</code>
-│ 🌍 <b>Countries:</b>
-│    <code>${countries}</code>
-└──────────────────────┘
+⚙️ <b>Parameters:</b>
+├ 🏠 <b>Host:</b> <code>${host}</code>
+├ 🔌 <b>Port:</b> <code>${port}</code>
+├ 👤 <b>Username:</b> <code>${username}</code>
+├ 🔑 <b>Password:</b> <code>${maskedPass}</code>
+└ 🌍 <b>Countries:</b> <code>${countries}</code>
 
-<i>⬇️ Tap a field to edit:</i>`;
+<i>Tap a field below to edit:</i>`;
   }
 
   getBrowserApiConfigKeyboard() {
@@ -725,23 +705,22 @@ ${stateEmoji} <b>Current State:</b> ${state}
       const todayRate = todayClicks > 0 ? ((todaySuccess / todayClicks) * 100).toFixed(1) : '0.0';
 
       return `\
-╔══════════════════════════════════════╗
-║         💰 <b>EARNINGS REPORT</b>            ║
-╚══════════════════════════════════════╝
+💰 <b>Traffic & Earnings Report</b>
+━━━━━━━━━━━━━━━━━━━━
 
-📅 <b>Today's Performance:</b>
-  🎯 Clicks: <b>${formatNumber(todayClicks)}</b>
-  ✅ Success: <b>${formatNumber(todaySuccess)}</b> (${todayRate}%)
+📅 <b>Today's Performance</b>
+├ 🎯 Total Clicks: <b>${formatNumber(todayClicks)}</b>
+└ ✅ Success: <b>${formatNumber(todaySuccess)}</b> (<code>${todayRate}%</code>)
 
-🕐 <b>Last 24 Hours:</b>
-  🎯 Clicks: <b>${formatNumber(last24hClicks)}</b>
-  ✅ Success: <b>${formatNumber(last24hSuccess)}</b>
+🕐 <b>Last 24 Hours</b>
+├ 🎯 Total Clicks: <b>${formatNumber(last24hClicks)}</b>
+└ ✅ Success: <b>${formatNumber(last24hSuccess)}</b>
 
-📊 <b>All Time (last ${formatNumber(totalClicks)} entries):</b>
-  ✅ Success: <b>${formatNumber(successClicks)}</b>
-  ❌ Failed: <b>${formatNumber(failedClicks)}</b>
-  📈 Rate: <b>${totalRate}%</b>
-  ${getProgressBar(parseFloat(totalRate))} ${totalRate}%`;
+📊 <b>Historical (last ${formatNumber(totalClicks)} logs)</b>
+├ ✅ Success: <b>${formatNumber(successClicks)}</b>
+├ ❌ Failed: <b>${formatNumber(failedClicks)}</b>
+├ 📈 Success Rate: <b>${totalRate}%</b>
+└ 📊 Progress: ${getProgressBar(parseFloat(totalRate))} <code>${totalRate}%</code>`;
     } catch (e) {
       return `❌ Error reading earnings: ${e.message}`;
     }
@@ -756,28 +735,28 @@ ${stateEmoji} <b>Current State:</b> ${state}
     const statusIcon = lc.success ? '✅' : '❌';
     const statusText = lc.success ? 'SUCCESS' : 'FAILED';
     const modeTag = lc.mode ? (lc.mode.includes('Browser') ? '☁️ Browser API' : '🖥️ Proxy') : 'Auto';
-    const accTag = lc.account ? `\n  👤 Account: <b>${lc.account}</b>` : '';
+    const accTag = lc.account ? `\n├ 👤 Account: <b>${lc.account}</b>` : '';
     const time = lc.timestamp ? new Date(lc.timestamp).toLocaleString() : 'N/A';
 
     return `\
-╔══════════════════════════════════════╗
-║       🔍 <b>LAST CLICK DETAILS</b>           ║
-╚══════════════════════════════════════╝
+🔍 <b>Last Click Inspection</b>
+━━━━━━━━━━━━━━━━━━━━
 
-${statusIcon} <b>Status:</b> ${statusText}
-📋 <b>Click #${lc.attempt}</b>
+${statusIcon} <b>Status:</b> <code>${statusText}</code>  •  <b>Attempt:</b> <code>#${lc.attempt}</code>
 
-🔗 <b>Link:</b> <code>${lc.link}</code>
-➡️ <b>Result:</b> ${lc.result}
+🔗 <b>Target Link:</b>
+<code>${lc.link}</code>
 
-🌍 <b>Connection & Mode:</b>
-  ${getCountryDisplay(lc.country)}
-  ⚙️ Mode: <b>${modeTag}</b>${accTag}
-  🌐 IP: <code>${lc.ip}</code>
-  🏢 ISP: ${lc.isp}
+➡️ <b>Result / Event:</b>
+<i>${lc.result}</i>
 
-⏱️ <b>Duration:</b> ${(lc.durationMs / 1000).toFixed(1)}s
-🕐 <b>Time:</b> ${time}`;
+🌍 <b>Connection & Routing:</b>
+├ 🌐 Exit IP: <code>${lc.ip}</code>
+├ 🏢 ISP: ${lc.isp}
+├ 📍 Country: ${getCountryDisplay(lc.country)}
+├ ⚙️ Mode: <b>${modeTag}</b>${accTag}
+├ ⏱️ Duration: <code>${(lc.durationMs / 1000).toFixed(1)}s</code>
+└ 🕐 Timestamp: <code>${time}</code>`;
   }
 
   // ──── PROXY BALANCES & HEALTH ────
@@ -786,26 +765,28 @@ ${statusIcon} <b>Status:</b> ${statusText}
       await bdPool.checkAllAccountBalances();
       const statusList = bdPool.getAccountHealthStatus();
 
-      const rows = statusList.map(acc => {
-        const balStr = acc.balance !== null ? `$${acc.balance.toFixed(2)}` : '<i>Active</i>';
+      const rows = statusList.map((acc, idx) => {
+        const isLast = idx === statusList.length - 1;
+        const prefix = isLast ? '└' : '├';
+        const balStr = acc.balance !== null ? `<code>$${acc.balance.toFixed(2)}</code>` : '<code>Active</code>';
         const healthEmoji = acc.isHealthy ? '🟢' : '🔴';
-        const statusLabel = acc.isHealthy ? 'LIVE' : `FAILOVER (${acc.cooldownMinutesRemaining}m)`;
-        const reason = acc.failReason ? `\n   └ ⚠️ <i>${acc.failReason}</i>` : '';
-        return `│ ${healthEmoji} <b>${acc.name}:</b> <b>${balStr}</b> [${statusLabel}]${reason}`;
+        const statusLabel = acc.isHealthy ? '<code>LIVE</code>' : `<code>FAILOVER (${acc.cooldownMinutesRemaining}m)</code>`;
+        const reason = acc.failReason ? `\n${isLast ? ' ' : '│'}  └ ⚠️ <i>${acc.failReason}</i>` : '';
+        return `${prefix} ${healthEmoji} <b>${acc.name}:</b> ${balStr} • ${statusLabel}${reason}`;
       }).join('\n');
 
       return `\
-╔══════════════════════════════════════╗
-║     💳 <b>BRIGHT DATA BALANCES & POOL</b>    ║
-╚══════════════════════════════════════╝
+💳 <b>Bright Data Account Pool</b>
+━━━━━━━━━━━━━━━━━━━━
 
-┌────── <b>Configured Accounts (${statusList.length})</b> ──────┐
+👥 <b>Configured Accounts (${statusList.length}):</b>
 ${rows}
-└──────────────────────────────┘
 
-🛡️ <b>Auto-Failover:</b> <code>Active</code>
-🔄 <b>Cooldown:</b> <code>15 Minutes Auto-Probe</code>
-💡 <i>Balances refresh automatically on each check.</i>`;
+🛡️ <b>Health & Routing Engine:</b>
+├ 🔄 Auto-Failover: <code>ACTIVE</code>
+└ ⏳ Cooldown: <code>15m Auto-Probe</code>
+
+💡 <i>Balances refresh automatically on every check.</i>`;
     } catch (err) {
       return `❌ Failed to query balances: ${err.message}`;
     }
@@ -858,61 +839,57 @@ ${rows}
     } catch (_) {}
 
     return `\
-╔══════════════════════════════════════╗
-║         🖥️ <b>SYSTEM INFORMATION</b>         ║
-╚══════════════════════════════════════╝
+🖥️ <b>Server & System Health</b>
+━━━━━━━━━━━━━━━━━━━━
 
-🧠 <b>Memory Usage:</b>
-  ├ RSS: <b>${rss} MB</b>
-  ├ Heap Used: <b>${heapUsed} MB</b>
-  └ Heap Total: <b>${heapTotal} MB</b>
+🧠 <b>Memory Utilization:</b>
+├ RSS: <code>${rss} MB</code>
+├ Heap Used: <code>${heapUsed} MB</code>
+└ Heap Total: <code>${heapTotal} MB</code>
 
-📦 <b>PM2 Process:</b>
-  ${pm2Info}
+📦 <b>PM2 Process State:</b>
+└ <code>${pm2Info}</code>
 
-💿 <b>Disk:</b> ${diskInfo}
-⚙️ <b>Load Avg:</b> ${loadAvg}
+💿 <b>Storage & Load:</b>
+├ Disk Usage: <code>${diskInfo}</code>
+└ Load Average: <code>${loadAvg}</code>
 
-🟢 <b>Node.js:</b> ${process.version}
-🔧 <b>Platform:</b> ${process.platform} ${process.arch}
-🆔 <b>PID:</b> ${process.pid}`;
+⚙️ <b>Environment:</b>
+├ Node.js: <code>${process.version}</code>
+├ Platform: <code>${process.platform} ${process.arch}</code>
+└ Process PID: <code>${process.pid}</code>`;
   }
 
   // ──── HELP ────
   getHelpText() {
     return `\
-╔══════════════════════════════════════╗
-║           ❓ <b>HELP GUIDE</b>                ║
-╚══════════════════════════════════════╝
+❓ <b>AutoClicker Command Center</b>
+━━━━━━━━━━━━━━━━━━━━
 
-🤖 <b>AutoClicker Bot Commands:</b>
+📱 <b>Direct Commands:</b>
+├ <code>/start</code> / <code>/menu</code> — Main Control Panel
+├ <code>/status</code> — Real-time worker status & countdown
+├ <code>/stats</code> — Performance & success dashboard
+├ <code>/balances</code> — Bright Data pool & accounts
+├ <code>/links</code> — Shortlink manager (add/remove)
+├ <code>/last</code> — Last click inspection
+├ <code>/skip</code> — Skip countdown delay immediately
+└ <code>/help</code> — Show this manual
 
-<b>📱 Text Commands:</b>
-  /start — Open main control panel
-  /menu — Open main control panel
-  /status — Check live worker status
-  /stats — View statistics dashboard
-  /balances — View Bright Data pool & manage accounts
-  /links — View/manage shortlinks
-  /skip — Skip current delay
-  /last — Last click details
-  /help — Show this help
+🔗 <b>Link Management:</b>
+├ Paste any URL directly into chat to add it
+├ Use Link Manager to review, test, or delete
+└ Target links reload automatically each cycle
 
-<b>🔗 Link Management:</b>
-  • Send any URL to add it to links.txt
-  • Use Link Manager to add/remove/clear
-  • Links auto-reload every cycle
+🎮 <b>Worker Engine Control:</b>
+├ Pause or resume worker loops instantly
+├ Dynamic concurrency: scale 1x to 10x slots
+├ Switch between Cloud Browser API and Proxy
+└ Hot restart worker process safely via PM2
 
-<b>🎮 Worker Control:</b>
-  • Skip delay countdown
-  • Pause/Resume processing
-  • Restart worker via PM2
-  • Kill orphaned Chromium
-
-<b>💡 Tips:</b>
-  • Send a link directly to add it
-  • Use inline buttons for easy navigation
-  • Bot only responds to authorized chat ID`;
+💡 <b>Pro Tips:</b>
+• All inline action buttons update cards dynamically
+• Bot responds only to the authorized Telegram Chat ID`;
   }
 
   // ════════════════════════════════════════════════
@@ -1047,12 +1024,11 @@ ${rows}
           this.awaitingInput = { type: 'add_account_name', accountData: {} };
           await this.editMessage(chatId, msgId,
             `\
-┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃        ➕ <b>Add New Account</b>         ┃
-┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+➕ <b>Add Bright Data Account</b>
+━━━━━━━━━━━━━━━━━━━━
 
 📝 <b>Step 1/6:</b> Enter Account Name
-<i>Example: MyNewAccount</i>`,
+<i>Example: Primary_US or Backup_Pool</i>`,
             [[{ text: '❌ Cancel', callback_data: 'proxy_balances' }]]
           );
           await this.answerCallback(callbackQuery.id);
@@ -1071,12 +1047,11 @@ ${rows}
           rows.push([{ text: '« Back to Balances', callback_data: 'proxy_balances' }]);
           await this.editMessage(chatId, msgId,
             `\
-┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃        🗑️ <b>Remove Account</b>          ┃
-┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+🗑️ <b>Remove Account</b>
+━━━━━━━━━━━━━━━━━━━━
 
-<i>Select the account you want to delete:</i>
-<i>🔒 = Primary (Cannot be deleted)</i>`,
+<i>Select an account to delete from the pool:</i>
+🔒 <i>Note: Primary account #1 is locked and cannot be deleted.</i>`,
             rows
           );
           await this.answerCallback(callbackQuery.id);
@@ -1095,11 +1070,10 @@ ${rows}
           rows.push([{ text: '« Back to Balances', callback_data: 'proxy_balances' }]);
           await this.editMessage(chatId, msgId,
             `\
-┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃         ✏️ <b>Edit Account</b>           ┃
-┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+✏️ <b>Edit Account</b>
+━━━━━━━━━━━━━━━━━━━━
 
-<i>Select the account you want to edit:</i>`,
+<i>Select an account to modify credentials or tokens:</i>`,
             rows
           );
           await this.answerCallback(callbackQuery.id);
@@ -1528,19 +1502,19 @@ ${rows}
             }
             await this.editMessage(chatId, msgId,
               `\
-⚠️ <b>Are you sure you want to delete Account #${accId}?</b>
+⚠️ <b>Delete Account #${accId}?</b>
+━━━━━━━━━━━━━━━━━━━━
 
-┌─── Account Info ───┐
-│ 🆔 ID: <b>#${accId}</b>
-│ 📛 ${acc.name}
-│ 👤 SBR: <code>${(acc.sbr.user || '').slice(0, 35)}...</code>
-│ 🛡️ Proxy: ${acc.proxy.user ? '✅' : '❌'}
-└────────────────────┘
+👤 <b>Account Profile:</b>
+├ 🆔 ID: <code>#${accId}</code>
+├ 📛 Name: <b>${acc.name}</b>
+├ 🌐 SBR User: <code>${(acc.sbr.user || '').slice(0, 32)}...</code>
+└ 🛡️ ISP Proxy: ${acc.proxy.user ? '<code>CONFIGURED</code>' : '<code>NOT SET</code>'}
 
-<i>⚠️ This will also be removed from .env file!</i>`,
+⚠️ <i>Credentials will be permanently deleted from .env file!</i>`,
               [
                 [
-                  { text: '✅ Yes, Delete', callback_data: `account_remove_confirm_${accId}` },
+                  { text: '🗑️ Confirm Delete', callback_data: `account_remove_confirm_${accId}` },
                   { text: '❌ Cancel', callback_data: 'proxy_balances' }
                 ]
               ]
@@ -1591,22 +1565,18 @@ ${rows}
             const maskedPass = (acc.sbr.pass || '').slice(0, 4) + '••••';
             await this.editMessage(chatId, msgId,
               `\
-┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃         ✏️ <b>Edit Account #${accId}</b>         ┃
-┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+✏️ <b>Edit Account #${accId}</b> • <i>${acc.name}</i>
+━━━━━━━━━━━━━━━━━━━━
 
-┌─── Current Info ───┐
-│ 📛 <b>Name:</b> ${acc.name}
-│ 👤 <b>SBR User:</b>
-│    <code>${(acc.sbr.user || 'N/A').slice(0, 40)}</code>
-│ 🔑 <b>SBR Pass:</b> <code>${maskedPass}</code>
-│ 🛡️ <b>Proxy User:</b>
-│    <code>${(acc.proxy.user || 'Not set').slice(0, 40)}</code>
-│ 🔑 <b>Proxy Pass:</b> <code>${acc.proxy.pass ? (acc.proxy.pass.slice(0, 4) + '••••') : 'Not set'}</code>
-│ 🔑 <b>API Token:</b> ${acc.apiToken ? '✅ Set' : '❌ Not set'}
-└────────────────────┘
+📋 <b>Current Credentials:</b>
+├ 📛 Name: <b>${acc.name}</b>
+├ 👤 SBR User: <code>${(acc.sbr.user || 'N/A').slice(0, 32)}</code>
+├ 🔑 SBR Pass: <code>${maskedPass}</code>
+├ 🛡️ Proxy User: <code>${(acc.proxy.user || 'Not set').slice(0, 32)}</code>
+├ 🔐 Proxy Pass: <code>${acc.proxy.pass ? (acc.proxy.pass.slice(0, 4) + '••••') : 'Not set'}</code>
+└ 🔑 API Token: ${acc.apiToken ? '<code>CONFIGURED</code>' : '<code>NOT SET</code>'}
 
-<i>⬇️ Select the field you want to edit:</i>`,
+⬇️ <i>Select a field below to modify its value:</i>`,
               [
                 [
                   { text: '📛 Name', callback_data: `account_edit_field_${accId}_name` },
@@ -1655,17 +1625,17 @@ ${rows}
             if (result.success) {
               await this.editMessage(chatId, msgId,
                 `\
-✅ <b>Account Successfully Added!</b>
+✅ <b>Account Added Successfully!</b>
+━━━━━━━━━━━━━━━━━━━━
 
-┌─── Account Details ───┐
-│ 🆔 ID: <b>#${result.id}</b>
-│ 📛 Name: <b>${accountData.name || 'Unnamed'}</b>
-│ 👤 SBR User: <code>${(accountData.sbrUser || '').slice(0, 30)}...</code>
-│ 🛡️ Proxy: ${accountData.proxyUser ? '✅ Set' : '❌ Not set'}
-│ 🔑 API Token: ❌ Skipped
-└───────────────────────┘
+👤 <b>Account Profile:</b>
+├ 🆔 ID: <code>#${result.id}</code>
+├ 📛 Name: <b>${accountData.name || 'Unnamed'}</b>
+├ 👤 SBR User: <code>${(accountData.sbrUser || '').slice(0, 30)}...</code>
+├ 🛡️ Proxy: ${accountData.proxyUser ? '<code>CONFIGURED</code>' : '<code>NOT SET</code>'}
+└ 🔑 API Token: <code>SKIPPED</code>
 
-<i>💡 Saved to .env file. Will persist after restart.</i>`,
+💡 <i>Credentials saved to .env file and active in memory.</i>`,
                 this.getBalancesKeyboard()
               );
             } else {
@@ -2198,17 +2168,17 @@ ${rows}
         if (result.success) {
           await this.sendMessageWithKeyboard(
             `\
-✅ <b>Account Successfully Added!</b>
+✅ <b>Account Added Successfully!</b>
+━━━━━━━━━━━━━━━━━━━━
 
-┌─── Account Details ───┐
-│ 🆔 ID: <b>#${result.id}</b>
-│ 📛 Name: <b>${data.name}</b>
-│ 👤 SBR User: <code>${(data.sbrUser || '').slice(0, 30)}...</code>
-│ 🛡️ Proxy: ${data.proxyUser ? '✅ Set' : '❌ Not set'}
-│ 🔑 API Token: ${data.apiToken ? '✅ Set' : '❌ Not set'}
-└───────────────────────┘
+👤 <b>Account Profile:</b>
+├ 🆔 ID: <code>#${result.id}</code>
+├ 📛 Name: <b>${data.name}</b>
+├ 👤 SBR User: <code>${(data.sbrUser || '').slice(0, 30)}...</code>
+├ 🛡️ Proxy: ${data.proxyUser ? '<code>CONFIGURED</code>' : '<code>NOT SET</code>'}
+└ 🔑 API Token: ${data.apiToken ? '<code>CONFIGURED</code>' : '<code>NOT SET</code>'}
 
-<i>💡 Saved to .env file. Will persist after restart.</i>`,
+💡 <i>Credentials saved to .env file and active in memory.</i>`,
             this.getBalancesKeyboard()
           );
         } else {
@@ -2421,18 +2391,17 @@ ${rows}
       ? ` +${(config.countries || []).length - 6} more` : '';
 
     this.sendMessageWithKeyboard(
-`╔══════════════════════════════════════╗
-║      🚀 <b>AutoClicker v3.0 STARTED</b>     ║
-╚══════════════════════════════════════╝
+`🚀 <b>AutoClicker Engine Started</b>
+━━━━━━━━━━━━━━━━━━━━
 
-📂 <b>Target File:</b> <code>links.txt</code>
-🔗 <b>Active Links:</b> ${this.readLinks().length}
-⚙️ <b>Concurrency:</b> ${config.concurrency || 1} parallel slots
-🌐 <b>Browser:</b> <code>${config.browserMode || 'scraping_browser'}</code>
-🌍 <b>Countries:</b> ${countriesPreview}${moreCount}
-⏳ <b>Delay:</b> ${config.minDelay || 60}s — ${config.maxDelay || 180}s
+⚙️ <b>Launch Configuration:</b>
+├ 📂 Links Source: <code>links.txt</code> (<b>${this.readLinks().length}</b> active)
+├ ⚡ Slot Concurrency: <code>${config.concurrency || 1}x slots</code>
+├ 🌐 Engine Mode: <code>${config.browserMode || 'scraping_browser'}</code>
+├ 🌍 Geo Pool: ${countriesPreview}${moreCount}
+└ ⏳ Cycle Interval: <code>${config.minDelay || 60}s — ${config.maxDelay || 180}s</code>
 
-🕐 <i>Started: ${new Date().toLocaleString()}</i>`,
+🕐 <i>Session started: ${new Date().toLocaleString()}</i>`,
       this.getMainMenuKeyboard()
     ).catch(() => {});
   }
@@ -2454,18 +2423,20 @@ ${rows}
     const accountLine = modeInfo.account ? `\n├ 👤 Account: <b>${modeInfo.account}</b>` : '';
 
     this.sendMessageWithKeyboard(
-`✅ <b>Click #${attempt} SUCCESS</b>${slotTag}
+`✅ <b>Click #${attempt} Succeeded</b>${slotTag}
+━━━━━━━━━━━━━━━━━━━━
 
-🔗 <code>${link}</code>
-➡️ ${destination}
+🔗 <b>Target:</b> <code>${link}</code>
+➡️ <b>Destination:</b> <i>${destination}</i>
 
-├ 🌍 ${countryDisplay}
+📊 <b>Session Details:</b>
+├ 🌍 Geo: ${countryDisplay}
 ├ ⚙️ Mode: <b>${modeInfo.modeText}</b>${accountLine}
-├ 🌐 IP: <code>${ip}</code>
-├ ⏱️ Duration: <b>${durationSec}s</b>
-├ 🔄 Cycle #${cycle} [${linkIndex}/${totalLinks}]
-├ 📈 Rate: ${s ? s.successes : 0}/${s ? s.totalAttempts : 0} (${rate}%)
-└ ⏳ Next: ${nextDelaySec}s`,
+├ 🌐 Exit IP: <code>${ip}</code>
+├ ⏱️ Duration: <code>${durationSec}s</code>
+├ 🔄 Cycle: <code>#${cycle}</code> [${linkIndex}/${totalLinks}]
+├ 📈 Total Rate: <b>${s ? s.successes : 0}/${s ? s.totalAttempts : 0}</b> (<code>${rate}%</code>)
+└ ⏳ Next Delay: <code>${nextDelaySec}s</code>`,
       [
         [
           { text: '⏩ Skip Wait', callback_data: 'worker_skip' },
@@ -2493,19 +2464,20 @@ ${rows}
     const accountLine = modeInfo.account ? `\n├ 👤 Account: <b>${modeInfo.account}</b>` : '';
 
     this.sendMessageWithKeyboard(
-`❌ <b>Click #${attempt} FAILED</b>${slotTag}
+`❌ <b>Click #${attempt} Failed</b>${slotTag}
+━━━━━━━━━━━━━━━━━━━━
 
-🔗 <code>${link}</code>
-⚠️ <code>${cleanError}</code>
+🔗 <b>Target:</b> <code>${link}</code>
+⚠️ <b>Error:</b> <code>${cleanError}</code>
 
-├ 🌍 ${countryDisplay}
+📊 <b>Session Details:</b>
+├ 🌍 Geo: ${countryDisplay}
 ├ ⚙️ Mode: <b>${modeInfo.modeText}</b>${accountLine}
-├ ⏱️ Duration: <b>${durationSec}s</b>
-├ 🔄 Cycle #${cycle} [${linkIndex}/${totalLinks}]
-├ 📈 Rate: ${rate}%
-└ 🧹 Auto-recovery active
-
-⏳ Next attempt in ${nextDelaySec}s`,
+├ ⏱️ Duration: <code>${durationSec}s</code>
+├ 🔄 Cycle: <code>#${cycle}</code> [${linkIndex}/${totalLinks}]
+├ 📈 Total Rate: <b>${rate}%</b>
+├ 🧹 Recovery: <code>Active</code>
+└ ⏳ Next Delay: <code>${nextDelaySec}s</code>`,
       [
         [
           { text: '⏩ Skip Wait', callback_data: 'worker_skip' },
@@ -2530,17 +2502,18 @@ ${rows}
       ? ((s.successes / s.totalAttempts) * 100).toFixed(1) : '0.0';
 
     this.sendMessage(
-`╔══════════════════════════════════════╗
-║      🛑 <b>AutoClicker STOPPED</b>          ║
-╚══════════════════════════════════════╝
+`🛑 <b>AutoClicker Engine Stopped</b>
+━━━━━━━━━━━━━━━━━━━━
 
-📡 <b>Signal:</b> ${signal}
-⏰ <b>Uptime:</b> ${uptime}
-🎯 <b>Total Clicks:</b> ${s ? formatNumber(s.totalAttempts) : 0}
-✅ <b>Success:</b> ${s ? formatNumber(s.successes) : 0} | ❌ <b>Failed:</b> ${s ? formatNumber(s.failures) : 0}
-📈 <b>Final Rate:</b> ${rate}%
+📡 <b>Termination Report:</b>
+├ 🛑 Signal: <code>${signal}</code>
+├ ⏰ Uptime: <code>${uptime}</code>
+├ 🎯 Total Clicks: <code>${s ? formatNumber(s.totalAttempts) : 0}</code>
+├ ✅ Success: <code>${s ? formatNumber(s.successes) : 0}</code>
+├ ❌ Failed: <code>${s ? formatNumber(s.failures) : 0}</code>
+└ 📈 Final Success Rate: <code>${rate}%</code>
 
-🕐 <i>Stopped: ${new Date().toLocaleString()}</i>`
+🕐 <i>Session stopped: ${new Date().toLocaleString()}</i>`
     ).catch(() => {});
   }
 }
