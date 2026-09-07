@@ -846,68 +846,96 @@ ${statusIcon} <b>Status:</b> <code>${statusText}</code>  •  <b>Attempt:</b> <c
       await bdPool.checkAllAccountBalances();
       const statusList = bdPool.getAccountHealthStatus();
 
-      const FREE_TIER_CREDIT = 5.00; // Bright Data free tier = $5.00
+      const FREE_TIER_DOLLARS = 5.00;
+      const FREE_TIER_CREDITS = 5000;
 
-      let totalCreditUsed = 0;
-      let totalCreditRemaining = 0;
-      let accountsWithCredit = 0;
+      let totalDollarRemaining = 0;
+      let totalDollarUsed = 0;
+      let totalCreditsRemaining = 0;
+      let totalCreditsUsed = 0;
+      let trackedAccounts = 0;
 
-      const rows = statusList.map((acc, idx) => {
-        const isLast = idx === statusList.length - 1;
-        const prefix = isLast ? '└' : '├';
-        const subPrefix = isLast ? '   ' : '│  ';
-        const balStr = acc.balance !== null ? `<code>$${acc.balance.toFixed(2)}</code>` : '<code>Active</code>';
-        const healthEmoji = acc.isHealthy ? '🟢' : '🔴';
-        const statusLabel = acc.isHealthy ? '<code>LIVE</code>' : `<code>FAILOVER (${acc.cooldownMinutesRemaining}m)</code>`;
-        const reason = acc.failReason ? `\n${subPrefix}└ ⚠️ <i>${acc.failReason}</i>` : '';
+      // ── Build per-account cards ──
+      const accountCards = statusList.map((acc, idx) => {
+        const num = idx + 1;
+        const healthDot = acc.isHealthy ? '🟢' : '🔴';
+        const statusTag = acc.isHealthy ? 'LIVE' : `FAILOVER (${acc.cooldownMinutesRemaining}m)`;
+        const failLine = acc.failReason ? `\n   ⚠️ <i>${acc.failReason}</i>` : '';
 
-        // Free tier credit tracking
-        let creditLine = '';
-        if (acc.balance !== null) {
-          const creditUsed = FREE_TIER_CREDIT - acc.balance;
-          const creditRemaining = acc.balance;
-          const usedPct = Math.min(100, Math.max(0, (creditUsed / FREE_TIER_CREDIT) * 100));
-          const remainPct = 100 - usedPct;
-          const bar = getProgressBar(remainPct, 12);
-
-          totalCreditUsed += Math.max(0, creditUsed);
-          totalCreditRemaining += Math.max(0, creditRemaining);
-          accountsWithCredit++;
-
-          creditLine = `\n${subPrefix}├ 🎁 Free Tier: <code>$${creditRemaining.toFixed(2)}</code> / <code>$${FREE_TIER_CREDIT.toFixed(2)}</code> remaining` +
-                       `\n${subPrefix}├ 📊 ${bar} <code>${remainPct.toFixed(1)}%</code> left` +
-                       `\n${subPrefix}└ 🔥 Used: <code>$${Math.max(0, creditUsed).toFixed(2)}</code> (${usedPct.toFixed(1)}%)`;
+        // If no balance data (no API token)
+        if (acc.balance === null) {
+          return `${healthDot} <b>${acc.name}</b>  ·  <code>${statusTag}</code>${failLine}\n   <i>No API token — balance unavailable</i>`;
         }
 
-        return `${prefix} ${healthEmoji} <b>${acc.name}:</b> ${balStr} • ${statusLabel}${reason}${creditLine}`;
-      }).join('\n');
+        trackedAccounts++;
 
-      // Summary section
-      const totalFreeCredit = accountsWithCredit * FREE_TIER_CREDIT;
-      const totalUsedPct = totalFreeCredit > 0 ? Math.min(100, (totalCreditUsed / totalFreeCredit) * 100) : 0;
-      const totalRemainPct = 100 - totalUsedPct;
-      const totalBar = getProgressBar(totalRemainPct, 20);
+        // ── Dollar Balance ──
+        const dollarRemaining = Math.max(0, acc.balance);
+        const dollarUsed = Math.max(0, FREE_TIER_DOLLARS - acc.balance);
+        const dollarPct = Math.min(100, Math.max(0, (dollarRemaining / FREE_TIER_DOLLARS) * 100));
+        const dollarBar = getProgressBar(dollarPct, 10);
 
-      const creditSummary = accountsWithCredit > 0 ? `\n\n🎁 <b>Free Tier Credit Summary (${accountsWithCredit} accounts):</b>
-├ 💰 Total Credit: <code>$${totalFreeCredit.toFixed(2)}</code> (${accountsWithCredit} × $${FREE_TIER_CREDIT.toFixed(2)})
-├ ✅ Remaining: <code>$${totalCreditRemaining.toFixed(2)}</code>
-├ 🔥 Used: <code>$${totalCreditUsed.toFixed(2)}</code>
-├ 📊 ${totalBar} <code>${totalRemainPct.toFixed(1)}%</code>
-└ ${totalRemainPct > 50 ? '🟢' : totalRemainPct > 20 ? '🟡' : '🔴'} Status: <code>${totalRemainPct > 50 ? 'HEALTHY' : totalRemainPct > 20 ? 'RUNNING LOW' : 'CRITICAL'}</code>` : '';
+        totalDollarRemaining += dollarRemaining;
+        totalDollarUsed += dollarUsed;
 
-      return `\
-💳 <b>Bright Data Account Pool</b>
+        // ── Credit Balance (5,000 credits = $5.00) ──
+        const creditsRemaining = Math.max(0, Math.round((dollarRemaining / FREE_TIER_DOLLARS) * FREE_TIER_CREDITS));
+        const creditsUsed = FREE_TIER_CREDITS - creditsRemaining;
+        const creditPct = Math.min(100, Math.max(0, (creditsRemaining / FREE_TIER_CREDITS) * 100));
+        const creditBar = getProgressBar(creditPct, 10);
+
+        totalCreditsRemaining += creditsRemaining;
+        totalCreditsUsed += creditsUsed;
+
+        return `${healthDot} <b>${acc.name}</b>  ·  <code>${statusTag}</code>${failLine}
+
+   💵 <b>Dollar Balance</b>
+   ${dollarBar}  <code>$${dollarRemaining.toFixed(2)}</code> / <code>$${FREE_TIER_DOLLARS.toFixed(2)}</code>
+   <i>Used: $${dollarUsed.toFixed(2)}  ·  ${dollarPct.toFixed(0)}% left</i>
+
+   🎫 <b>Free Tier Credits</b>
+   ${creditBar}  <code>${formatNumber(creditsRemaining)}</code> / <code>${formatNumber(FREE_TIER_CREDITS)}</code>
+   <i>Used: ${formatNumber(creditsUsed)}  ·  ${creditPct.toFixed(0)}% left</i>`;
+      }).join('\n\n─────────────────────\n\n');
+
+      // ── Total Summary ──
+      const totalDollars = trackedAccounts * FREE_TIER_DOLLARS;
+      const totalCredits = trackedAccounts * FREE_TIER_CREDITS;
+      const overallDollarPct = totalDollars > 0 ? (totalDollarRemaining / totalDollars) * 100 : 0;
+      const overallCreditPct = totalCredits > 0 ? (totalCreditsRemaining / totalCredits) * 100 : 0;
+      const overallBar = getProgressBar(overallDollarPct, 15);
+
+      const healthIcon = overallDollarPct > 50 ? '🟢' : overallDollarPct > 20 ? '🟡' : '🔴';
+      const healthLabel = overallDollarPct > 50 ? 'HEALTHY' : overallDollarPct > 20 ? 'LOW' : 'CRITICAL';
+
+      const summaryBlock = trackedAccounts > 0 ? `
+
+📊 <b>TOTAL OVERVIEW</b>  (${trackedAccounts} accounts)
 ━━━━━━━━━━━━━━━━━━━━
 
-👥 <b>Configured Accounts (${statusList.length}):</b>
-${rows}
-${creditSummary}
+${overallBar}  ${healthIcon} <code>${healthLabel}</code>
 
-🛡️ <b>Health & Routing Engine:</b>
-├ 🔄 Auto-Failover: <code>ACTIVE</code>
-└ ⏳ Cooldown: <code>15m Auto-Probe</code>
+ 💵  <code>$${totalDollarRemaining.toFixed(2)}</code>  /  <code>$${totalDollars.toFixed(2)}</code>  remaining
+ 🎫  <code>${formatNumber(totalCreditsRemaining)}</code>  /  <code>${formatNumber(totalCredits)}</code>  credits left
+ 🔥  <code>$${totalDollarUsed.toFixed(2)}</code> spent  ·  <code>${formatNumber(totalCreditsUsed)}</code> credits used` : '';
 
-💡 <i>Each free tier account gets $${FREE_TIER_CREDIT.toFixed(2)} credit.</i>`;
+      return `\
+💳 <b>BRIGHT DATA — ACCOUNT POOL</b>
+━━━━━━━━━━━━━━━━━━━━
+${summaryBlock}
+
+
+👥 <b>ACCOUNTS</b>
+━━━━━━━━━━━━━━━━━━━━
+
+${accountCards}
+
+
+⚙️ <b>ENGINE</b>
+━━━━━━━━━━━━━━━━━━━━
+ 🔄 Auto-Failover:  <code>ACTIVE</code>
+ ⏳ Cooldown:  <code>15 min auto-probe</code>
+ 🎁 Free Tier:  <code>${trackedAccounts} × $${FREE_TIER_DOLLARS.toFixed(2)} ($${(trackedAccounts * FREE_TIER_DOLLARS).toFixed(2)})</code>`;
     } catch (err) {
       return `❌ Failed to query balances: ${err.message}`;
     }
