@@ -1012,7 +1012,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
 
     log(`Phase 1: Navigating to gate bypass URL: ${gateBypassUrl}`);
     const organicReferer = getRandomOrganicReferrer(gateBypassUrl);
-    if (organicReferer) {
+    if (organicReferer && !isScrapingBrowser) {
       log(`Phase 1: Setting organic referrer: ${organicReferer}`);
       await page.setExtraHTTPHeaders({ 'Referer': organicReferer }).catch(() => {});
     }
@@ -1033,7 +1033,9 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     }
 
     // Clear extra HTTP headers so subsequent hops generate natural referrers
-    await page.setExtraHTTPHeaders({}).catch(() => {});
+    if (!isScrapingBrowser) {
+      await page.setExtraHTTPHeaders({}).catch(() => {});
+    }
 
     // Wait for the full redirect chain (GPLinks -> Publisher -> Article) to settle naturally
     const navStart = Date.now();

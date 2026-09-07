@@ -375,11 +375,9 @@ async function expandOuo(shortlinkUrl, options = {}) {
     log(`[Step 1] Navigating to ${initialUrl}...`);
     const organicReferer = getRandomOrganicReferrer(initialUrl);
     if (organicReferer) {
-      log(`[Step 1] Setting organic referrer: ${organicReferer}`);
-      await page.setExtraHTTPHeaders({ 'Referer': organicReferer }).catch(() => {});
+      log(`[Step 1] Organic referrer selected: ${organicReferer}`);
     }
     await page.goto(initialUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
-    await page.setExtraHTTPHeaders({}).catch(() => {});
 
     // Detect and solve Cloudflare challenge before looking for #form-captcha
     log(`[Step 1] Page loaded ("${await page.title().catch(() => '')}"). Checking for Cloudflare challenge...`);
