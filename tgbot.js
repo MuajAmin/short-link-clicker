@@ -250,8 +250,10 @@ class TelegramBot {
     const successClicks = s ? s.successes : 0;
     const rate = totalClicks > 0 ? ((successClicks / totalClicks) * 100).toFixed(1) : '0.0';
     const concurrency = process.env.CONCURRENCY || '2';
-    const browserMode = process.env.BROWSER_MODE || 'scraping_browser';
-    const modeLabel = browserMode === 'scraping_browser' ? '☁️ Cloud API' : '🖥️ Local';
+    const browserMode = (process.env.BROWSER_MODE || 'scraping_browser').toLowerCase();
+    const modeLabel = browserMode === 'dual'
+      ? '⚡ Dual Hybrid'
+      : (browserMode === 'local' ? '🖥️ Local Proxy' : '☁️ Cloud API');
 
     return `\
 🤖 <b>AutoClicker Pro</b> • <i>Control Center</i>
@@ -493,10 +495,21 @@ ${stateEmoji} <b>Current State:</b> <code>${state}</code>
     // Read current env values
     const minDelay = process.env.MIN_DELAY || '60';
     const maxDelay = process.env.MAX_DELAY || '180';
-    const browserMode = process.env.BROWSER_MODE || 'scraping_browser';
+    const browserMode = (process.env.BROWSER_MODE || 'scraping_browser').toLowerCase();
     const concurrency = process.env.CONCURRENCY || '2';
-    const modeLabel = browserMode === 'scraping_browser' ? '☁️ Cloud Browser API' : '🖥️ Local Chromium';
-    const modeEmoji = browserMode === 'scraping_browser' ? '☁️' : '🖥️';
+
+    let modeLabel = '☁️ Cloud Browser API';
+    let modeEmoji = '☁️';
+    let modeDesc = 'Bright Data Scraping Browser via WebSocket CDP';
+    if (browserMode === 'local') {
+      modeLabel = '🖥️ Local Chromium';
+      modeEmoji = '🖥️';
+      modeDesc = 'Local Chrome with Real-Browser + Xvfb & ISP Proxy';
+    } else if (browserMode === 'dual') {
+      modeLabel = '⚡ Dual Hybrid Engine';
+      modeEmoji = '⚡';
+      modeDesc = 'Dynamic split: Odd slots = Cloud API, Even slots = Local Proxy';
+    }
 
     // Proxy info summary
     const proxyHost = process.env.BRIGHT_DATA_PROXY_HOST || 'Not set';
@@ -517,7 +530,8 @@ ${stateEmoji} <b>Current State:</b> <code>${state}</code>
 └ 🔀 <b>Concurrency:</b> <code>${concurrency} worker slots</code>
 
 ${modeEmoji} <b>Execution Engine:</b>
-└ 🌐 <b>Active Mode:</b> <code>${modeLabel}</code>
+├ 🌐 <b>Active Mode:</b> <code>${modeLabel}</code>
+└ ℹ️ <i>${modeDesc}</i>
 
 🛡️ <b>ISP Proxy:</b>
 ├ 🏠 <b>Host:</b> <code>${proxyHost}</code>
@@ -533,6 +547,9 @@ ${modeEmoji} <b>Execution Engine:</b>
   }
 
   getSettingsKeyboard() {
+    const browserMode = (process.env.BROWSER_MODE || 'scraping_browser').toLowerCase();
+    const modeBadge = browserMode === 'dual' ? '⚡ Dual' : (browserMode === 'local' ? '🖥️ Local' : '☁️ Cloud');
+
     return [
       [
         { text: '⏳ Min Delay', callback_data: 'set_min_delay' },
@@ -540,7 +557,7 @@ ${modeEmoji} <b>Execution Engine:</b>
       ],
       [
         { text: '🔀 Concurrency', callback_data: 'set_concurrency' },
-        { text: '🌐 Toggle Mode', callback_data: 'toggle_browser' }
+        { text: `🌐 Mode: ${modeBadge}`, callback_data: 'browser_modes_menu' }
       ],
       [
         { text: '🛡️ ISP Proxy Config', callback_data: 'proxy_config' }
@@ -551,6 +568,70 @@ ${modeEmoji} <b>Execution Engine:</b>
       [
         { text: '🔄 Restart Worker', callback_data: 'worker_restart_confirm' },
         { text: '« Back to Menu', callback_data: 'main_menu' }
+      ]
+    ];
+  }
+
+  // ──── BROWSER MODES SELECTION SUB-MENU ────
+  getBrowserModesMenuText() {
+    const current = (process.env.BROWSER_MODE || 'scraping_browser').toLowerCase();
+    const activeBadge = current === 'dual'
+      ? '⚡ Dual Hybrid Engine'
+      : (current === 'local' ? '🖥️ Local Chromium' : '☁️ Cloud Browser API');
+
+    return `\
+🌐 <b>Browser Engine Selection</b>
+━━━━━━━━━━━━━━━━━━━━
+
+⚙️ <b>Active Mode:</b> <code>${activeBadge}</code>
+
+<i>Select an execution engine for link resolution:</i>
+
+☁️ <b>1. Cloud Browser API (Scraping Browser)</b>
+• Remote Chrome via Bright Data WebSocket CDP
+• Automatic Cloudflare Turnstile & CAPTCHA solving
+• Zero local CPU/RAM overhead on server
+
+🖥️ <b>2. Local Chromium (ISP Proxy)</b>
+• Local Chrome + Real-Browser + Xvfb display
+• HTTP requests routed through Bright Data ISP proxy
+• Direct local browser automation & full stealth
+
+⚡ <b>3. Dual Hybrid Mode (Cloud + Local)</b>
+• Dynamic split across slots and accounts
+• Odd slots (<code>#1, #3, #5</code>) use <b>Cloud Browser API</b>
+• Even slots (<code>#2, #4</code>) use <b>Local Chromium Proxy</b>
+• Distributes balance and bandwidth across all accounts
+
+<i>Tap a mode below to switch instantly:</i>`;
+  }
+
+  getBrowserModesMenuKeyboard() {
+    const current = (process.env.BROWSER_MODE || 'scraping_browser').toLowerCase();
+    return [
+      [
+        {
+          text: `${current === 'scraping_browser' ? '✅ ' : ''}☁️ Cloud Browser API`,
+          callback_data: 'set_mode_scraping_browser'
+        }
+      ],
+      [
+        {
+          text: `${current === 'local' ? '✅ ' : ''}🖥️ Local Chromium`,
+          callback_data: 'set_mode_local'
+        }
+      ],
+      [
+        {
+          text: `${current === 'dual' ? '✅ ' : ''}⚡ Dual Hybrid Mode`,
+          callback_data: 'set_mode_dual'
+        }
+      ],
+      [
+        { text: '🔄 Cycle Next Mode', callback_data: 'toggle_browser' }
+      ],
+      [
+        { text: '« Back to Settings', callback_data: 'settings' }
       ]
     ];
   }
@@ -1292,14 +1373,57 @@ ${rows}
           break;
         }
 
+        case 'browser_modes_menu':
+          await this.editMessage(chatId, msgId, this.getBrowserModesMenuText(), this.getBrowserModesMenuKeyboard());
+          await this.answerCallback(callbackQuery.id);
+          break;
+
+        case 'set_mode_scraping_browser': {
+          this.updateEnvVar('BROWSER_MODE', 'scraping_browser');
+          process.env.BROWSER_MODE = 'scraping_browser';
+          await this.answerCallback(callbackQuery.id, '🌐 Switched to: ☁️ Cloud Browser API', true);
+          await this.editMessage(chatId, msgId, this.getBrowserModesMenuText(), this.getBrowserModesMenuKeyboard());
+          break;
+        }
+
+        case 'set_mode_local': {
+          this.updateEnvVar('BROWSER_MODE', 'local');
+          process.env.BROWSER_MODE = 'local';
+          await this.answerCallback(callbackQuery.id, '🌐 Switched to: 🖥️ Local Chromium', true);
+          await this.editMessage(chatId, msgId, this.getBrowserModesMenuText(), this.getBrowserModesMenuKeyboard());
+          break;
+        }
+
+        case 'set_mode_dual': {
+          this.updateEnvVar('BROWSER_MODE', 'dual');
+          process.env.BROWSER_MODE = 'dual';
+          await this.answerCallback(callbackQuery.id, '🌐 Switched to: ⚡ Dual Hybrid Mode', true);
+          await this.editMessage(chatId, msgId, this.getBrowserModesMenuText(), this.getBrowserModesMenuKeyboard());
+          break;
+        }
+
         case 'toggle_browser': {
-          const current = process.env.BROWSER_MODE || 'scraping_browser';
-          const newMode = current === 'scraping_browser' ? 'local' : 'scraping_browser';
+          const current = (process.env.BROWSER_MODE || 'scraping_browser').toLowerCase();
+          const modeCycle = {
+            'scraping_browser': 'local',
+            'local': 'dual',
+            'dual': 'scraping_browser'
+          };
+          const newMode = modeCycle[current] || 'scraping_browser';
           this.updateEnvVar('BROWSER_MODE', newMode);
           process.env.BROWSER_MODE = newMode;
-          const modeLabel = newMode === 'scraping_browser' ? '☁️ Cloud API' : '🖥️ Local';
-          await this.answerCallback(callbackQuery.id, `🌐 Switched to: ${modeLabel}`, true);
-          await this.editMessage(chatId, msgId, this.getSettingsText(), this.getSettingsKeyboard());
+          const labels = {
+            'scraping_browser': '☁️ Cloud API',
+            'local': '🖥️ Local Chromium',
+            'dual': '⚡ Dual Hybrid'
+          };
+          await this.answerCallback(callbackQuery.id, `🌐 Switched to: ${labels[newMode]}`, true);
+          const currentText = callbackQuery.message && callbackQuery.message.text ? callbackQuery.message.text : '';
+          if (currentText.includes('Browser Engine Selection')) {
+            await this.editMessage(chatId, msgId, this.getBrowserModesMenuText(), this.getBrowserModesMenuKeyboard());
+          } else {
+            await this.editMessage(chatId, msgId, this.getSettingsText(), this.getSettingsKeyboard());
+          }
           break;
         }
 
@@ -2390,6 +2514,11 @@ ${rows}
     const moreCount = (config.countries || []).length > 6
       ? ` +${(config.countries || []).length - 6} more` : '';
 
+    const rawMode = (config.browserMode || process.env.BROWSER_MODE || 'scraping_browser').toLowerCase();
+    const modeBadge = rawMode === 'dual'
+      ? '⚡ Dual Hybrid (Cloud + Local)'
+      : (rawMode === 'local' ? '🖥️ Local Proxy' : '☁️ Cloud API');
+
     this.sendMessageWithKeyboard(
 `🚀 <b>AutoClicker Engine Started</b>
 ━━━━━━━━━━━━━━━━━━━━
@@ -2397,7 +2526,7 @@ ${rows}
 ⚙️ <b>Launch Configuration:</b>
 ├ 📂 Links Source: <code>links.txt</code> (<b>${this.readLinks().length}</b> active)
 ├ ⚡ Slot Concurrency: <code>${config.concurrency || 1}x slots</code>
-├ 🌐 Engine Mode: <code>${config.browserMode || 'scraping_browser'}</code>
+├ 🌐 Engine Mode: <code>${modeBadge}</code>
 ├ 🌍 Geo Pool: ${countriesPreview}${moreCount}
 └ ⏳ Cycle Interval: <code>${config.minDelay || 60}s — ${config.maxDelay || 180}s</code>
 

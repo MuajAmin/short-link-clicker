@@ -212,6 +212,16 @@ function makeRequest(targetUrl, options = {}, proxyAgent = null, tracker = { byt
       });
       res.on('end', () => {
         const body = Buffer.concat(chunks).toString('utf8');
+        const brdErrCode = res.headers['x-brd-err-code'] || '';
+        const brdErrMsg = res.headers['x-brd-err-msg'] || res.headers['x-brd-error'] || '';
+        const proxyStatus = res.headers['proxy-status'] || '';
+
+        if (brdErrCode || proxyStatus.includes('destination_ip_unroutable') || proxyStatus.includes('client_10062')) {
+          const detail = brdErrMsg || proxyStatus || 'destination_ip_unroutable';
+          reject(new Error(`Bright Data proxy error [${brdErrCode || 'client_10062'}]: ${detail}`));
+          return;
+        }
+
         resolve({
           statusCode: res.statusCode,
           headers: res.headers,

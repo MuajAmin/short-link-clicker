@@ -65,6 +65,12 @@ function isValidExternalUrl(url) {
   if (trimmed.startsWith('chrome-error://') || trimmed.startsWith('chrome://')) return false;
   if (trimmed.includes('about:blank') || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) return false;
   if (isOuoDomain(trimmed)) return false;
+  // Cloudflare challenge platform URLs must never be treated as valid destination
+  if (trimmed.includes('challenges.cloudflare.com') ||
+      trimmed.includes('challenge-platform') ||
+      trimmed.includes('cf-browser-verification')) {
+    return false;
+  }
   return true;
 }
 
@@ -325,9 +331,17 @@ async function expandOuo(shortlinkUrl, options = {}) {
     log(`[Step 2] Arrived at: ${page.url()}`);
     log(`[Step 2] Waiting for countdown and "GET LINK" button...`);
 
-    // Trigger Captcha.solve for Step 2 page as well (may have another Turnstile)
-    if (cdpCaptcha) {
-      cdpCaptcha.send('Captcha.solve', { detectTimeout: 30000 }).catch(() => {});
+    // Attach fresh CDP session to Step 2 page target for Captcha.solve
+    let step2Cdp = null;
+    try {
+      step2Cdp = await page.target().createCDPSession();
+      step2Cdp.send('Captcha.solve', { detectTimeout: 45000 }).then(res => {
+        log(`[Step 2] Captcha.solve response: ${JSON.stringify(res)}`);
+      }).catch(err => {
+        log(`[Step 2] Captcha.solve note: ${err.message}`);
+      });
+    } catch (e) {
+      log(`[Step 2] Note: could not attach fresh CDP session: ${e.message}`);
     }
 
     let getLinkReady = false;
@@ -361,7 +375,19 @@ async function expandOuo(shortlinkUrl, options = {}) {
           log(`[Step 2] "GET LINK" button is ready and x-token is populated! (Text: "${status.btnText}")`);
           break;
         } else {
-          log(`[Step 2] "GET LINK" button active, waiting for reCAPTCHA x-token to populate... (${i}s)`);
+          // If button is active but x-token not yet populated, click button to trigger reCAPTCHA execute handler
+          if (i > 2 && i % 3 === 0) {
+            log(`[Step 2] "GET LINK" button active — clicking to trigger reCAPTCHA... (${i}s)`);
+            await page.evaluate(() => {
+              const btn = document.querySelector('#btn-main, #form-go button, button[type=submit]');
+              if (btn) {
+                btn.click();
+                btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+              }
+            }).catch(() => {});
+          } else {
+            log(`[Step 2] "GET LINK" button active, waiting for captcha x-token to populate... (${i}s)`);
+          }
         }
       }
       await new Promise(r => setTimeout(r, 1000));
@@ -427,12 +453,17 @@ async function expandOuo(shortlinkUrl, options = {}) {
     });
 
     await page.evaluate(() => {
+      // First try clicking the button to trigger onsubmit/handlers
+      const btn = document.querySelector('#btn-main, button[type=submit], input[type=submit]');
+      if (btn) {
+        btn.click();
+        btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      }
+      // If form exists and has x-token, submit
       const form = document.querySelector('#form-go, #form-captcha');
-      if (form) {
+      const xToken = document.querySelector('#x-token, input[name="x-token"]');
+      if (form && xToken && xToken.value) {
         form.submit();
-      } else {
-        const btn = document.querySelector('#btn-main, button[type=submit], input[type=submit]');
-        if (btn) btn.click();
       }
     });
 

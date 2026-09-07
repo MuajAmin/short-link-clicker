@@ -663,10 +663,17 @@ async function runSlot(slotId) {
 
     // Determine engine mode for this slot (supports Dual Mode: Odd = Cloud SBR, Even = Local Proxy)
     const globalMode = (process.env.BROWSER_MODE || 'scraping_browser').toLowerCase();
-    const slotEngineMode = globalMode === 'dual'
-      ? (slotId % 2 === 1 ? 'scraping_browser' : 'local')
-      : globalMode;
-    const modeTag = slotEngineMode === 'scraping_browser' ? '☁️ Cloud API' : '🖥️ Local Proxy';
+    const activeConcurrency = parseInt(process.env.CONCURRENCY || '2', 10);
+    let slotEngineMode = globalMode;
+    if (globalMode === 'dual') {
+      const isCloud = activeConcurrency > 1
+        ? (slotId % 2 === 1)
+        : ((item.linkIndex || 0) % 2 === 1);
+      slotEngineMode = isCloud ? 'scraping_browser' : 'local';
+    }
+    const modeTag = slotEngineMode === 'scraping_browser'
+      ? (globalMode === 'dual' ? '☁️ Cloud API [Dual]' : '☁️ Cloud API')
+      : (globalMode === 'dual' ? '🖥️ Local Proxy [Dual]' : '🖥️ Local Proxy');
     slot.mode = slotEngineMode;
 
     // Allocate an anti-collision country exclusively for this slot
@@ -737,7 +744,10 @@ async function runSlot(slotId) {
           firstErr.message.includes('suspended') ||
           firstErr.message.includes('Failed] ') ||
           firstErr.message.includes('ERR_TUNNEL_CONNECTION_FAILED') ||
-          firstErr.message.includes('ERR_PROXY_CONNECTION_FAILED')
+          firstErr.message.includes('ERR_PROXY_CONNECTION_FAILED') ||
+          firstErr.message.includes('client_10062') ||
+          firstErr.message.includes('destination_ip_unroutable') ||
+          firstErr.message.includes('No IPs in selected country')
         );
 
         if (isAccountError && isRunning && !isPaused) {
@@ -837,11 +847,14 @@ async function runSlot(slotId) {
           if (destDomain === linkDomain ||
               destDomain.includes('ouo.io') || destDomain.includes('ouo.press') ||
               destDomain.includes('shrinkme.click') || destDomain.includes('shrinkme.io') ||
-              destDomain.includes('gplinks.co') || destDomain.includes('droplink.co')) {
-            throw new Error(`Returned URL is still on shortener domain (${destDomain}): ${trimmed}`);
+              destDomain.includes('gplinks.co') || destDomain.includes('droplink.co') ||
+              destDomain.includes('challenges.cloudflare.com') ||
+              destDomain.includes('challenge-platform') ||
+              destDomain.includes('cf-browser-verification')) {
+            throw new Error(`Returned URL is invalid or still on gateway/challenge domain (${destDomain}): ${trimmed}`);
           }
         } catch (urlErr) {
-          if (urlErr.message.includes('Returned URL is still on shortener domain')) {
+          if (urlErr.message.includes('Returned URL is invalid or still on gateway')) {
             throw urlErr;
           }
         }

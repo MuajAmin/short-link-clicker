@@ -171,10 +171,19 @@ async function expandGplinks(shortlinkUrl, options = {}) {
 
   const slotId = options.slotId || null;
   const excludeAccountIds = options.excludeAccountIds || [];
-  const engineMode = (options.mode || process.env.BROWSER_MODE || 'scraping_browser').toLowerCase();
+  let engineMode = (options.mode || process.env.BROWSER_MODE || 'scraping_browser').toLowerCase();
+  if (engineMode === 'dual') {
+    engineMode = (slotId && slotId % 2 === 0) ? 'local' : 'scraping_browser';
+  }
   const targetCountry = options.country || null;
-  const sbrConfig = engineMode === 'scraping_browser' ? getScrapingBrowserConfig(targetCountry, slotId, excludeAccountIds) : null;
-  const isScrapingBrowser = engineMode === 'scraping_browser' && !!sbrConfig;
+  let sbrConfig = engineMode === 'scraping_browser' ? getScrapingBrowserConfig(targetCountry, slotId, excludeAccountIds) : null;
+  let isScrapingBrowser = engineMode === 'scraping_browser' && !!sbrConfig;
+
+  // Fallback to Local Chromium if Scraping Browser credentials/accounts unavailable
+  if (engineMode === 'scraping_browser' && !sbrConfig) {
+    log('[Engine] Scraping Browser unavailable, falling back to Local Chromium + ISP Proxy');
+    isScrapingBrowser = false;
+  }
 
   let proxyResult;
   let proxy;
@@ -1267,8 +1276,8 @@ async function expandGplinks(shortlinkUrl, options = {}) {
           }
         }
 
-        // If stuck for too long (>20 iterations ≈ 30s), try REST API force advance
-        if (stuckIterations > 20 && state.hasGpfConfig && !restApiFallbackAttempted) {
+        // If stuck for too long (>10 iterations ≈ 15s), try REST API force advance
+        if (stuckIterations > 10 && state.hasGpfConfig && !restApiFallbackAttempted) {
           restApiFallbackAttempted = true;
           log('Stuck for too long, attempting early REST API force advance...');
           const forceResult = await page.evaluate(async () => {
@@ -1474,7 +1483,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       try {
         phase3Cdp = await page.target().createCDPSession();
         log('Created fresh Phase 3 CDP session for Captcha.solve');
-        phase3Cdp.send('Captcha.solve', { detectTimeout: 25000 }).then((res) => {
+        phase3Cdp.send('Captcha.solve', { detectTimeout: 45000 }).then((res) => {
           log('Phase 3 Captcha.solve response:', JSON.stringify(res));
           if (res && res.status === 'solve_failed') {
             captchaSolveFailed = true;
@@ -1584,8 +1593,8 @@ async function expandGplinks(shortlinkUrl, options = {}) {
           } catch (_) {}
         }
 
-        // Fast-fail if Bright Data cloud captcha solver reported solve_failed and token is still empty after 25s
-        if (isScrapingBrowser && captchaSolveFailed && elapsedP3 > 25000 && info.tokenLen === 0) {
+        // Fast-fail if Bright Data cloud captcha solver reported solve_failed and token is still empty after 40s
+        if (isScrapingBrowser && captchaSolveFailed && elapsedP3 > 40000 && info.tokenLen === 0) {
           throw new Error(`Turnstile solver failed on this IP session (${captchaSolveError || 'resolve_fail'}) — rotating session`);
         }
 

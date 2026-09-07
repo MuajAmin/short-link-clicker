@@ -441,27 +441,85 @@ function getScrapingBrowserConfig(targetCountry = null, slotId = null, excludeAc
 }
 
 /**
- * Generates Bright Data ISP Proxy configuration for the chosen account & country
+ * Checks whether an account's ISP proxy supports the requested country
+ * (e.g. Account 4's zone-isp is dedicated Brazil IP pool and does not support other countries)
+ */
+function isProxyCountrySupported(account, targetCountry) {
+  if (!account || !targetCountry) return true;
+  const requested = targetCountry.toLowerCase();
+
+  // Check if account has explicit allowed countries defined in environment
+  const envAllowed = process.env[`BRIGHT_DATA_PROXY_COUNTRIES_${account.id}`] ||
+    (account.id === 1 ? process.env.BRIGHT_DATA_PROXY_COUNTRIES : null);
+  if (envAllowed) {
+    const allowedList = envAllowed.split(',').map(c => c.trim().toLowerCase()).filter(Boolean);
+    return allowedList.includes(requested);
+  }
+
+  // Built-in rule: Account 4's zone-isp is dedicated Brazil IP pool
+  if (account.id === 4 || (account.proxy && account.proxy.user && account.proxy.user.includes('358d4928-zone-isp'))) {
+    return requested === 'br';
+  }
+
+  return true;
+}
+
+/**
+ * Generates Bright Data ISP Proxy configuration for the chosen account & country.
+ * Automatically selects country-compatible accounts to prevent HTTP 400 (client_10062) errors.
  * Automatically fails over to a healthy account if specified accounts are excluded.
  * @param {string} [targetCountry=null]
  * @param {number|string} [slotId=null]
  * @param {number[]} [excludeAccountIds=[]]
  */
 function getProxyConfig(targetCountry = null, slotId = null, excludeAccountIds = []) {
-  const acc = selectAccount(slotId, excludeAccountIds);
+  const normalizedExcludes = (Array.isArray(excludeAccountIds) ? excludeAccountIds : [excludeAccountIds])
+    .map(Number)
+    .filter(Boolean);
+
+  let candidates = getActiveHealthyAccounts(normalizedExcludes);
+
+  // If a targetCountry is requested, prefer accounts whose ISP zone supports that country
+  let pickedCountry = targetCountry ? targetCountry.toLowerCase() : '';
+  if (pickedCountry) {
+    const compatible = candidates.filter(acc => isProxyCountrySupported(acc, pickedCountry));
+    if (compatible.length > 0) {
+      candidates = compatible;
+    }
+  }
+
+  if (candidates.length === 0) return null;
+
+  let acc = null;
+  if (typeof slotId === 'number' && slotId > 0) {
+    const index = (slotId - 1) % candidates.length;
+    acc = candidates[index];
+  } else {
+    acc = candidates[Math.floor(Math.random() * candidates.length)];
+  }
+
   if (!acc || !acc.proxy.user || !acc.proxy.pass) return null;
 
   const sessionId = `s${Date.now()}${Math.random().toString(36).slice(2, 7)}`;
   const countriesRaw = process.env.BRIGHT_DATA_COUNTRIES || '';
   const countries = countriesRaw.split(',').map(c => c.trim().toLowerCase()).filter(Boolean);
-  let countryTag = '';
-  let pickedCountry = targetCountry ? targetCountry.toLowerCase() : '';
 
   if (!pickedCountry && countries.length > 0) {
-    pickedCountry = countries[Math.floor(Math.random() * countries.length)];
+    // If account has country limitation (like Account 4 = BR only), pick compatible country
+    const supportedList = countries.filter(c => isProxyCountrySupported(acc, c));
+    if (supportedList.length > 0) {
+      pickedCountry = supportedList[Math.floor(Math.random() * supportedList.length)];
+    } else if (isProxyCountrySupported(acc, 'br')) {
+      pickedCountry = 'br';
+    }
   }
-  if (pickedCountry) {
-    countryTag = `-country-${pickedCountry}`;
+
+  let countryTag = '';
+  // Only append countryTag if account supports it and it's not Account 4 default BR
+  if (pickedCountry && isProxyCountrySupported(acc, pickedCountry)) {
+    if (acc.id !== 4 || pickedCountry !== 'br') {
+      countryTag = `-country-${pickedCountry}`;
+    }
   }
 
   let usernameWithSession = acc.proxy.user;
@@ -610,5 +668,6 @@ module.exports = {
   getAccountHealthStatus,
   addAccount,
   removeAccount,
-  editAccount
+  editAccount,
+  isProxyCountrySupported
 };
