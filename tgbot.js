@@ -846,13 +846,12 @@ ${statusIcon} <b>Status:</b> <code>${statusText}</code>  •  <b>Attempt:</b> <c
       await bdPool.checkAllAccountBalances();
       const statusList = bdPool.getAccountHealthStatus();
 
-      const FREE_TIER_DOLLARS = 5.00;
-      const FREE_TIER_CREDITS = 5000;
+      const CREDITS_PER_DOLLAR = 1000; // 1 credit ≈ $0.001
 
-      let totalDollarRemaining = 0;
-      let totalDollarUsed = 0;
-      let totalCreditsRemaining = 0;
-      let totalCreditsUsed = 0;
+      let totalAllocated = 0;
+      let totalRemaining = 0;
+      let totalAllocatedCredits = 0;
+      let totalRemainingCredits = 0;
       let trackedAccounts = 0;
 
       // ── Build per-account cards ──
@@ -869,44 +868,46 @@ ${statusIcon} <b>Status:</b> <code>${statusText}</code>  •  <b>Attempt:</b> <c
 
         trackedAccounts++;
 
-        // ── Dollar Balance ──
-        const dollarRemaining = Math.max(0, acc.balance);
-        const dollarUsed = Math.max(0, FREE_TIER_DOLLARS - acc.balance);
-        const dollarPct = Math.min(100, Math.max(0, (dollarRemaining / FREE_TIER_DOLLARS) * 100));
-        const dollarBar = getProgressBar(dollarPct, 10);
+        // ── Dollar Balance (use API credit as total, fallback to max of balance or $5) ──
+        const allocated = (acc.credit !== null && acc.credit > 0)
+          ? acc.credit
+          : Math.max(acc.balance, 5.00);
+        const remaining = Math.max(0, acc.balance);
+        const used = Math.max(0, allocated - remaining);
+        const pct = Math.min(100, (remaining / allocated) * 100);
+        const bar = getProgressBar(pct, 10);
 
-        totalDollarRemaining += dollarRemaining;
-        totalDollarUsed += dollarUsed;
-
-        // ── Credit Balance (5,000 credits = $5.00) ──
-        const creditsRemaining = Math.max(0, Math.round((dollarRemaining / FREE_TIER_DOLLARS) * FREE_TIER_CREDITS));
-        const creditsUsed = FREE_TIER_CREDITS - creditsRemaining;
-        const creditPct = Math.min(100, Math.max(0, (creditsRemaining / FREE_TIER_CREDITS) * 100));
+        // ── Credit Balance (proportional: 1000 credits per $1) ──
+        const allocCredits = Math.round(allocated * CREDITS_PER_DOLLAR);
+        const remainCredits = Math.round(remaining * CREDITS_PER_DOLLAR);
+        const usedCredits = Math.max(0, allocCredits - remainCredits);
+        const creditPct = Math.min(100, (remainCredits / allocCredits) * 100);
         const creditBar = getProgressBar(creditPct, 10);
 
-        totalCreditsRemaining += creditsRemaining;
-        totalCreditsUsed += creditsUsed;
+        totalAllocated += allocated;
+        totalRemaining += remaining;
+        totalAllocatedCredits += allocCredits;
+        totalRemainingCredits += remainCredits;
 
         return `${healthDot} <b>${acc.name}</b>  ·  <code>${statusTag}</code>${failLine}
 
    💵 <b>Dollar Balance</b>
-   ${dollarBar}  <code>$${dollarRemaining.toFixed(2)}</code> / <code>$${FREE_TIER_DOLLARS.toFixed(2)}</code>
-   <i>Used: $${dollarUsed.toFixed(2)}  ·  ${dollarPct.toFixed(0)}% left</i>
+   ${bar}  <code>$${remaining.toFixed(2)}</code> / <code>$${allocated.toFixed(2)}</code>
+   <i>Spent $${used.toFixed(2)}  ·  ${pct.toFixed(0)}% remaining</i>
 
-   🎫 <b>Free Tier Credits</b>
-   ${creditBar}  <code>${formatNumber(creditsRemaining)}</code> / <code>${formatNumber(FREE_TIER_CREDITS)}</code>
-   <i>Used: ${formatNumber(creditsUsed)}  ·  ${creditPct.toFixed(0)}% left</i>`;
+   🎫 <b>Free Credits</b>
+   ${creditBar}  <code>${formatNumber(remainCredits)}</code> / <code>${formatNumber(allocCredits)}</code>
+   <i>Used ${formatNumber(usedCredits)}  ·  ${creditPct.toFixed(0)}% remaining</i>`;
       }).join('\n\n─────────────────────\n\n');
 
       // ── Total Summary ──
-      const totalDollars = trackedAccounts * FREE_TIER_DOLLARS;
-      const totalCredits = trackedAccounts * FREE_TIER_CREDITS;
-      const overallDollarPct = totalDollars > 0 ? (totalDollarRemaining / totalDollars) * 100 : 0;
-      const overallCreditPct = totalCredits > 0 ? (totalCreditsRemaining / totalCredits) * 100 : 0;
-      const overallBar = getProgressBar(overallDollarPct, 15);
+      const totalUsed = Math.max(0, totalAllocated - totalRemaining);
+      const totalUsedCredits = Math.max(0, totalAllocatedCredits - totalRemainingCredits);
+      const overallPct = totalAllocated > 0 ? Math.min(100, (totalRemaining / totalAllocated) * 100) : 0;
+      const overallBar = getProgressBar(overallPct, 15);
 
-      const healthIcon = overallDollarPct > 50 ? '🟢' : overallDollarPct > 20 ? '🟡' : '🔴';
-      const healthLabel = overallDollarPct > 50 ? 'HEALTHY' : overallDollarPct > 20 ? 'LOW' : 'CRITICAL';
+      const healthIcon = overallPct > 50 ? '🟢' : overallPct > 20 ? '🟡' : '🔴';
+      const healthLabel = overallPct > 50 ? 'HEALTHY' : overallPct > 20 ? 'LOW' : 'CRITICAL';
 
       const summaryBlock = trackedAccounts > 0 ? `
 
@@ -915,9 +916,9 @@ ${statusIcon} <b>Status:</b> <code>${statusText}</code>  •  <b>Attempt:</b> <c
 
 ${overallBar}  ${healthIcon} <code>${healthLabel}</code>
 
- 💵  <code>$${totalDollarRemaining.toFixed(2)}</code>  /  <code>$${totalDollars.toFixed(2)}</code>  remaining
- 🎫  <code>${formatNumber(totalCreditsRemaining)}</code>  /  <code>${formatNumber(totalCredits)}</code>  credits left
- 🔥  <code>$${totalDollarUsed.toFixed(2)}</code> spent  ·  <code>${formatNumber(totalCreditsUsed)}</code> credits used` : '';
+ 💵  <code>$${totalRemaining.toFixed(2)}</code>  /  <code>$${totalAllocated.toFixed(2)}</code>  remaining
+ 🎫  <code>${formatNumber(totalRemainingCredits)}</code>  /  <code>${formatNumber(totalAllocatedCredits)}</code>  credits left
+ 🔥  <code>$${totalUsed.toFixed(2)}</code> spent  ·  <code>${formatNumber(totalUsedCredits)}</code> credits used` : '';
 
       return `\
 💳 <b>BRIGHT DATA — ACCOUNT POOL</b>
@@ -935,7 +936,7 @@ ${accountCards}
 ━━━━━━━━━━━━━━━━━━━━
  🔄 Auto-Failover:  <code>ACTIVE</code>
  ⏳ Cooldown:  <code>15 min auto-probe</code>
- 🎁 Free Tier:  <code>${trackedAccounts} × $${FREE_TIER_DOLLARS.toFixed(2)} ($${(trackedAccounts * FREE_TIER_DOLLARS).toFixed(2)})</code>`;
+ 🎁 Free Tier:  <code>${trackedAccounts} accs · $${totalAllocated.toFixed(2)} total · ${formatNumber(totalAllocatedCredits)} credits</code>`;
     } catch (err) {
       return `❌ Failed to query balances: ${err.message}`;
     }
