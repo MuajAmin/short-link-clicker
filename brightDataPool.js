@@ -15,6 +15,11 @@
 
 const http = require('http');
 const https = require('https');
+const fs = require('fs');
+const path = require('path');
+
+// .env file path for persistence
+const ENV_FILE = path.join(__dirname, '.env');
 
 // Cooldown period for unhealthy accounts (default: 15 minutes)
 const DEFAULT_COOLDOWN_MS = 15 * 60 * 1000;
@@ -23,76 +28,255 @@ const DEFAULT_COOLDOWN_MS = 15 * 60 * 1000;
 const accountHealth = new Map();
 
 /**
- * Parses and returns all configured Bright Data accounts from environment
+ * Parses and returns all configured Bright Data accounts from environment.
+ * Auto-discovers accounts by scanning env vars for BRD_BROWSER_USERNAME patterns.
+ * Supports unlimited accounts (Account 1 = primary, Account 2+ = suffixed with _N).
  */
 function getAccounts() {
   const accounts = [];
+  const defaultSbrHost = process.env.BRD_BROWSER_HOST || 'brd.superproxy.io';
+  const defaultSbrPort = process.env.BRD_BROWSER_PORT || 9222;
+  const defaultProxyHost = process.env.BRIGHT_DATA_PROXY_HOST || 'brd.superproxy.io';
+  const defaultProxyPort = process.env.BRIGHT_DATA_PROXY_PORT || 22225;
 
-  // Account 1 (Primary / default)
+  // Account 1 (Primary / default) — no suffix
   const user1 = process.env.BRD_BROWSER_USERNAME;
   const pass1 = process.env.BRD_BROWSER_PASSWORD;
-  const proxyUser1 = process.env.BRIGHT_DATA_PROXY_USERNAME;
-  const proxyPass1 = process.env.BRIGHT_DATA_PROXY_PASSWORD;
-
   if (user1 && pass1) {
     accounts.push({
       id: 1,
-      name: 'Account 1 (Primary)',
+      name: process.env.BRD_ACCOUNT_NAME_1 || 'Account 1 (Primary)',
       apiToken: process.env.BRD_API_TOKEN_1 || '',
-      sbr: { host: process.env.BRD_BROWSER_HOST || 'brd.superproxy.io', port: process.env.BRD_BROWSER_PORT || 9222, user: user1, pass: pass1 },
-      proxy: { host: process.env.BRIGHT_DATA_PROXY_HOST || 'brd.superproxy.io', port: process.env.BRIGHT_DATA_PROXY_PORT || 22225, user: proxyUser1, pass: proxyPass1 }
+      sbr: { host: defaultSbrHost, port: defaultSbrPort, user: user1, pass: pass1 },
+      proxy: { host: defaultProxyHost, port: defaultProxyPort, user: process.env.BRIGHT_DATA_PROXY_USERNAME || '', pass: process.env.BRIGHT_DATA_PROXY_PASSWORD || '' }
     });
   }
 
-  // Account 2
-  const user2 = process.env.BRD_BROWSER_USERNAME_2;
-  const pass2 = process.env.BRD_BROWSER_PASSWORD_2;
-  const proxyUser2 = process.env.BRIGHT_DATA_PROXY_USERNAME_2;
-  const proxyPass2 = process.env.BRIGHT_DATA_PROXY_PASSWORD_2;
+  // Auto-discover Account 2, 3, 4, 5, 6... (suffixed with _N)
+  for (let n = 2; n <= 99; n++) {
+    const userKey = `BRD_BROWSER_USERNAME_${n}`;
+    const passKey = `BRD_BROWSER_PASSWORD_${n}`;
+    const user = process.env[userKey];
+    const pass = process.env[passKey];
+    if (!user || !pass) continue;
 
-  if (user2 && pass2) {
     accounts.push({
-      id: 2,
-      name: 'Account 2 (md.muajamin)',
-      apiToken: process.env.BRD_API_TOKEN_2 || '',
-      sbr: { host: process.env.BRD_BROWSER_HOST || 'brd.superproxy.io', port: process.env.BRD_BROWSER_PORT || 9222, user: user2, pass: pass2 },
-      proxy: { host: process.env.BRIGHT_DATA_PROXY_HOST || 'brd.superproxy.io', port: process.env.BRIGHT_DATA_PROXY_PORT || 22225, user: proxyUser2, pass: proxyPass2 }
-    });
-  }
-
-  // Account 3
-  const user3 = process.env.BRD_BROWSER_USERNAME_3;
-  const pass3 = process.env.BRD_BROWSER_PASSWORD_3;
-  const proxyUser3 = process.env.BRIGHT_DATA_PROXY_USERNAME_3;
-  const proxyPass3 = process.env.BRIGHT_DATA_PROXY_PASSWORD_3;
-
-  if (user3 && pass3) {
-    accounts.push({
-      id: 3,
-      name: 'Account 3 (muajamin8)',
-      apiToken: process.env.BRD_API_TOKEN_3 || '',
-      sbr: { host: process.env.BRD_BROWSER_HOST || 'brd.superproxy.io', port: process.env.BRD_BROWSER_PORT || 9222, user: user3, pass: pass3 },
-      proxy: { host: process.env.BRIGHT_DATA_PROXY_HOST || 'brd.superproxy.io', port: process.env.BRIGHT_DATA_PROXY_PORT || 22225, user: proxyUser3, pass: proxyPass3 }
-    });
-  }
-
-  // Account 4
-  const user4 = process.env.BRD_BROWSER_USERNAME_4;
-  const pass4 = process.env.BRD_BROWSER_PASSWORD_4;
-  const proxyUser4 = process.env.BRIGHT_DATA_PROXY_USERNAME_4;
-  const proxyPass4 = process.env.BRIGHT_DATA_PROXY_PASSWORD_4;
-
-  if (user4 && pass4) {
-    accounts.push({
-      id: 4,
-      name: 'Account 4 (bagemadina)',
-      apiToken: process.env.BRD_API_TOKEN_4 || '',
-      sbr: { host: process.env.BRD_BROWSER_HOST || 'brd.superproxy.io', port: process.env.BRD_BROWSER_PORT || 9222, user: user4, pass: pass4 },
-      proxy: { host: process.env.BRIGHT_DATA_PROXY_HOST || 'brd.superproxy.io', port: process.env.BRIGHT_DATA_PROXY_PORT || 22225, user: proxyUser4, pass: proxyPass4 }
+      id: n,
+      name: process.env[`BRD_ACCOUNT_NAME_${n}`] || `Account ${n}`,
+      apiToken: process.env[`BRD_API_TOKEN_${n}`] || '',
+      sbr: { host: defaultSbrHost, port: defaultSbrPort, user, pass },
+      proxy: {
+        host: defaultProxyHost,
+        port: defaultProxyPort,
+        user: process.env[`BRIGHT_DATA_PROXY_USERNAME_${n}`] || '',
+        pass: process.env[`BRIGHT_DATA_PROXY_PASSWORD_${n}`] || ''
+      }
     });
   }
 
   return accounts;
+}
+
+/**
+ * Returns the next available account ID (finds first gap or max+1)
+ */
+function getNextAccountId() {
+  const accounts = getAccounts();
+  if (accounts.length === 0) return 1;
+  const usedIds = new Set(accounts.map(a => a.id));
+  for (let i = 1; i <= 99; i++) {
+    if (!usedIds.has(i)) return i;
+  }
+  return accounts.length + 1;
+}
+
+// ──────────────────────────────────────
+// .env File Persistence Helpers
+// ──────────────────────────────────────
+
+/**
+ * Updates or adds an env var in the .env file
+ */
+function setEnvVar(key, value) {
+  try {
+    if (!fs.existsSync(ENV_FILE)) return;
+    let content = fs.readFileSync(ENV_FILE, 'utf8');
+    const regex = new RegExp(`^${key}=.*$`, 'm');
+    if (regex.test(content)) {
+      content = content.replace(regex, `${key}=${value}`);
+    } else {
+      content += `\n${key}=${value}`;
+    }
+    fs.writeFileSync(ENV_FILE, content, 'utf8');
+    process.env[key] = value;
+  } catch (e) {
+    console.error(`[bdPool] Failed to set env ${key}:`, e.message);
+  }
+}
+
+/**
+ * Removes an env var from the .env file
+ */
+function removeEnvVar(key) {
+  try {
+    if (!fs.existsSync(ENV_FILE)) return;
+    let content = fs.readFileSync(ENV_FILE, 'utf8');
+    // Remove the line and any comment line directly above it
+    content = content.replace(new RegExp(`^#[^\n]*${key}[^\n]*\n`, 'm'), '');
+    content = content.replace(new RegExp(`^${key}=.*\n?`, 'm'), '');
+    fs.writeFileSync(ENV_FILE, content, 'utf8');
+    delete process.env[key];
+  } catch (e) {
+    console.error(`[bdPool] Failed to remove env ${key}:`, e.message);
+  }
+}
+
+// ──────────────────────────────────────
+// Dynamic Account Management (Add / Remove / Edit)
+// ──────────────────────────────────────
+
+/**
+ * Adds a new Bright Data account dynamically.
+ * Persists to .env and process.env so it's available immediately and survives restart.
+ *
+ * @param {object} data
+ * @param {string} data.name - Friendly account name
+ * @param {string} data.sbrUser - Scraping Browser username (required)
+ * @param {string} data.sbrPass - Scraping Browser password (required)
+ * @param {string} [data.proxyUser] - ISP Proxy username
+ * @param {string} [data.proxyPass] - ISP Proxy password
+ * @param {string} [data.apiToken] - Admin API token for balance checking
+ * @returns {{ success: boolean, id: number, message: string }}
+ */
+function addAccount(data) {
+  if (!data.sbrUser || !data.sbrPass) {
+    return { success: false, id: 0, message: 'SBR Username and Password are required!' };
+  }
+
+  const id = getNextAccountId();
+  const suffix = id === 1 ? '' : `_${id}`;
+
+  // Set SBR credentials (required)
+  setEnvVar(`BRD_BROWSER_USERNAME${suffix}`, data.sbrUser);
+  setEnvVar(`BRD_BROWSER_PASSWORD${suffix}`, data.sbrPass);
+
+  // Set account name
+  if (data.name) {
+    setEnvVar(`BRD_ACCOUNT_NAME_${id}`, data.name);
+  }
+
+  // Set ISP Proxy credentials (optional)
+  if (data.proxyUser) {
+    setEnvVar(`BRIGHT_DATA_PROXY_USERNAME${suffix}`, data.proxyUser);
+  }
+  if (data.proxyPass) {
+    setEnvVar(`BRIGHT_DATA_PROXY_PASSWORD${suffix}`, data.proxyPass);
+  }
+
+  // Set API token (optional)
+  if (data.apiToken) {
+    setEnvVar(`BRD_API_TOKEN_${id}`, data.apiToken);
+  }
+
+  console.log(`[bdPool] ➕ Account #${id} (${data.name || 'Unnamed'}) added successfully.`);
+  return { success: true, id, message: `Account #${id} (${data.name || 'Unnamed'}) added successfully!` };
+}
+
+/**
+ * Removes a Bright Data account by ID.
+ * Clears from process.env and deletes from .env file.
+ *
+ * @param {number} accountId
+ * @returns {{ success: boolean, message: string }}
+ */
+function removeAccount(accountId) {
+  const id = Number(accountId);
+  if (!id || id < 1) {
+    return { success: false, message: 'Invalid account ID!' };
+  }
+
+  // Safety guard: Primary account cannot be deleted
+  if (id === 1) {
+    return { success: false, message: 'Primary Account (#1) cannot be deleted!' };
+  }
+
+  // Safety guard: check the account exists
+  const accounts = getAccounts();
+  const target = accounts.find(a => a.id === id);
+  if (!target) {
+    return { success: false, message: `Account #${id} not found!` };
+  }
+
+  const suffix = id === 1 ? '' : `_${id}`;
+
+  // Remove all env vars for this account
+  removeEnvVar(`BRD_BROWSER_USERNAME${suffix}`);
+  removeEnvVar(`BRD_BROWSER_PASSWORD${suffix}`);
+  removeEnvVar(`BRIGHT_DATA_PROXY_USERNAME${suffix}`);
+  removeEnvVar(`BRIGHT_DATA_PROXY_PASSWORD${suffix}`);
+  removeEnvVar(`BRD_API_TOKEN_${id}`);
+  removeEnvVar(`BRD_ACCOUNT_NAME_${id}`);
+
+  // Clear health data for this account
+  accountHealth.delete(id);
+
+  console.log(`[bdPool] 🗑️ Account #${id} (${target.name}) removed successfully.`);
+  return { success: true, message: `Account #${id} (${target.name}) removed successfully!` };
+}
+
+/**
+ * Edits an existing Bright Data account's credentials.
+ *
+ * @param {number} accountId
+ * @param {object} updates - Fields to update (sbrUser, sbrPass, proxyUser, proxyPass, apiToken, name)
+ * @returns {{ success: boolean, message: string }}
+ */
+function editAccount(accountId, updates) {
+  const id = Number(accountId);
+  if (!id || id < 1) {
+    return { success: false, message: 'Invalid account ID!' };
+  }
+
+  const accounts = getAccounts();
+  const target = accounts.find(a => a.id === id);
+  if (!target) {
+    return { success: false, message: `Account #${id} not found!` };
+  }
+
+  const suffix = id === 1 ? '' : `_${id}`;
+  const updated = [];
+
+  if (updates.sbrUser) {
+    setEnvVar(`BRD_BROWSER_USERNAME${suffix}`, updates.sbrUser);
+    updated.push('SBR Username');
+  }
+  if (updates.sbrPass) {
+    setEnvVar(`BRD_BROWSER_PASSWORD${suffix}`, updates.sbrPass);
+    updated.push('SBR Password');
+  }
+  if (updates.proxyUser) {
+    setEnvVar(`BRIGHT_DATA_PROXY_USERNAME${suffix}`, updates.proxyUser);
+    updated.push('Proxy Username');
+  }
+  if (updates.proxyPass) {
+    setEnvVar(`BRIGHT_DATA_PROXY_PASSWORD${suffix}`, updates.proxyPass);
+    updated.push('Proxy Password');
+  }
+  if (updates.apiToken) {
+    setEnvVar(`BRD_API_TOKEN_${id}`, updates.apiToken);
+    updated.push('API Token');
+  }
+  if (updates.name) {
+    setEnvVar(`BRD_ACCOUNT_NAME_${id}`, updates.name);
+    updated.push('Name');
+  }
+
+  if (updated.length === 0) {
+    return { success: false, message: 'Nothing was updated!' };
+  }
+
+  console.log(`[bdPool] ✏️ Account #${id} updated: ${updated.join(', ')}`);
+  return { success: true, message: `Account #${id} updated: ${updated.join(', ')}` };
 }
 
 /**
@@ -403,15 +587,28 @@ function getAccountHealthStatus() {
   });
 }
 
+/**
+ * Resets all account health states and cooldowns
+ */
+function resetAllHealth() {
+  accountHealth.clear();
+  console.log('[bdPool] 🔄 All account health states and failover cooldowns have been reset.');
+}
+
 module.exports = {
   getAccounts,
+  getNextAccountId,
   selectAccount,
   getActiveHealthyAccounts,
   markAccountFailed,
   markAccountHealthy,
+  resetAllHealth,
   isAccountHealthy,
   getScrapingBrowserConfig,
   getProxyConfig,
   checkAllAccountBalances,
-  getAccountHealthStatus
+  getAccountHealthStatus,
+  addAccount,
+  removeAccount,
+  editAccount
 };

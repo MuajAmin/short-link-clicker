@@ -190,7 +190,9 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     sessionId: '',
     source: isScrapingBrowser ? sbrConfig.source : 'Direct',
     accountId: isScrapingBrowser ? sbrConfig.accountId : null,
-    accountName: isScrapingBrowser ? sbrConfig.accountName : null
+    accountName: isScrapingBrowser ? sbrConfig.accountName : null,
+    mode: isScrapingBrowser ? 'scraping_browser' : 'local',
+    engine: isScrapingBrowser ? 'Browser API' : 'Proxy'
   };
 
   if (isScrapingBrowser) {

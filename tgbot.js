@@ -57,6 +57,24 @@ function getCountryDisplay(code) {
   return `${getCountryFlag(upper)} ${COUNTRY_NAMES[upper] || upper} (<code>${upper}</code>)`;
 }
 
+function getExecutionModeDisplay(data = {}, proxyInfo = {}) {
+  const isBrowserApi =
+    data.mode === 'browser_api' ||
+    data.mode === 'scraping_browser' ||
+    (proxyInfo && (proxyInfo.mode === 'scraping_browser' || proxyInfo.engine === 'Browser API' || proxyInfo.ip === 'ScrapingBrowser')) ||
+    (data.link && (data.link.includes('ouo.io') || data.link.includes('ouo.press')));
+
+  const account = (proxyInfo && (proxyInfo.accountName || (proxyInfo.accountId ? `Account #${proxyInfo.accountId}` : ''))) ||
+                  data.account || '';
+
+  const modeText = isBrowserApi ? '☁️ Browser API' : '🖥️ Proxy';
+  return {
+    modeText,
+    isBrowserApi,
+    account: account.replace(/^Account\s*/i, 'Account ')
+  };
+}
+
 function getProgressBar(percentage, length = 15) {
   const filled = Math.max(0, Math.min(length, Math.round((percentage / 100) * length)));
   const empty = length - filled;
@@ -737,7 +755,9 @@ ${stateEmoji} <b>Current State:</b> ${state}
     const lc = s.lastClick;
     const statusIcon = lc.success ? '✅' : '❌';
     const statusText = lc.success ? 'SUCCESS' : 'FAILED';
-    const time = new Date(lc.timestamp).toLocaleString();
+    const modeTag = lc.mode ? (lc.mode.includes('Browser') ? '☁️ Browser API' : '🖥️ Proxy') : 'Auto';
+    const accTag = lc.account ? `\n  👤 Account: <b>${lc.account}</b>` : '';
+    const time = lc.timestamp ? new Date(lc.timestamp).toLocaleString() : 'N/A';
 
     return `\
 ╔══════════════════════════════════════╗
@@ -750,8 +770,9 @@ ${statusIcon} <b>Status:</b> ${statusText}
 🔗 <b>Link:</b> <code>${lc.link}</code>
 ➡️ <b>Result:</b> ${lc.result}
 
-🌍 <b>Proxy Info:</b>
+🌍 <b>Connection & Mode:</b>
   ${getCountryDisplay(lc.country)}
+  ⚙️ Mode: <b>${modeTag}</b>${accTag}
   🌐 IP: <code>${lc.ip}</code>
   🏢 ISP: ${lc.isp}
 
@@ -788,6 +809,26 @@ ${rows}
     } catch (err) {
       return `❌ Failed to query balances: ${err.message}`;
     }
+  }
+
+  // ──── BALANCES KEYBOARD (shared) ────
+  getBalancesKeyboard() {
+    return [
+      [
+        { text: '🔄 Refresh', callback_data: 'proxy_balances' },
+        { text: '⚡ Reset Cooldowns', callback_data: 'reset_cooldowns' }
+      ],
+      [
+        { text: '➕ Add Account', callback_data: 'account_add' },
+        { text: '🗑️ Remove Account', callback_data: 'account_remove' }
+      ],
+      [
+        { text: '✏️ Edit Account', callback_data: 'account_edit' }
+      ],
+      [
+        { text: '« Back to Menu', callback_data: 'main_menu' }
+      ]
+    ];
   }
 
   // ──── SYSTEM INFO ────
@@ -851,6 +892,7 @@ ${rows}
   /menu — Open main control panel
   /status — Check live worker status
   /stats — View statistics dashboard
+  /balances — View Bright Data pool & manage accounts
   /links — View/manage shortlinks
   /skip — Skip current delay
   /last — Last click details
@@ -981,14 +1023,86 @@ ${rows}
           break;
 
         case 'proxy_balances': {
+          this.awaitingInput = null;
+          this.lastAccountData = null;
+          this.editingAccountId = null;
           await this.answerCallback(callbackQuery.id, '💳 Fetching balances...', false);
           const balText = await this.getProxyBalancesText();
-          await this.editMessage(chatId, msgId, balText, [
-            [
-              { text: '🔄 Refresh Balances', callback_data: 'proxy_balances' },
-              { text: '« Back to Menu', callback_data: 'main_menu' }
-            ]
+          await this.editMessage(chatId, msgId, balText, this.getBalancesKeyboard());
+          break;
+        }
+
+        case 'reset_cooldowns': {
+          bdPool.resetAllHealth();
+          await this.answerCallback(callbackQuery.id, '✅ All cooldowns reset! All accounts LIVE.', true);
+          const balText = await this.getProxyBalancesText();
+          await this.editMessage(chatId, msgId, balText, this.getBalancesKeyboard());
+          break;
+        }
+
+        // ──── ACCOUNT MANAGEMENT ────
+
+        case 'account_add': {
+          this.lastAccountData = {};
+          this.awaitingInput = { type: 'add_account_name', accountData: {} };
+          await this.editMessage(chatId, msgId,
+            `\
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃        ➕ <b>Add New Account</b>         ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+📝 <b>Step 1/6:</b> Enter Account Name
+<i>Example: MyNewAccount</i>`,
+            [[{ text: '❌ Cancel', callback_data: 'proxy_balances' }]]
+          );
+          await this.answerCallback(callbackQuery.id);
+          break;
+        }
+
+        case 'account_remove': {
+          const accounts = bdPool.getAccounts();
+          if (accounts.length === 0) {
+            await this.answerCallback(callbackQuery.id, '❌ No accounts configured!', true);
+            break;
+          }
+          const rows = accounts.map(acc => [
+            { text: `${acc.id === 1 ? '🔒' : '🗑️'} #${acc.id} ${acc.name}`, callback_data: `account_remove_${acc.id}` }
           ]);
+          rows.push([{ text: '« Back to Balances', callback_data: 'proxy_balances' }]);
+          await this.editMessage(chatId, msgId,
+            `\
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃        🗑️ <b>Remove Account</b>          ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+<i>Select the account you want to delete:</i>
+<i>🔒 = Primary (Cannot be deleted)</i>`,
+            rows
+          );
+          await this.answerCallback(callbackQuery.id);
+          break;
+        }
+
+        case 'account_edit': {
+          const accounts = bdPool.getAccounts();
+          if (accounts.length === 0) {
+            await this.answerCallback(callbackQuery.id, '❌ No accounts configured!', true);
+            break;
+          }
+          const rows = accounts.map(acc => [
+            { text: `✏️ #${acc.id} ${acc.name}`, callback_data: `account_edit_${acc.id}` }
+          ]);
+          rows.push([{ text: '« Back to Balances', callback_data: 'proxy_balances' }]);
+          await this.editMessage(chatId, msgId,
+            `\
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃         ✏️ <b>Edit Account</b>           ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+<i>Select the account you want to edit:</i>`,
+            rows
+          );
+          await this.answerCallback(callbackQuery.id);
           break;
         }
 
@@ -1387,6 +1501,181 @@ ${rows}
             if (result.success) {
               await this.editMessage(chatId, msgId, this.getLinksMenuText(), this.getLinksMenuKeyboard());
             }
+          } else if (data.startsWith('account_remove_confirm_')) {
+            // ──── CONFIRM REMOVE ACCOUNT ────
+            const accId = parseInt(data.replace('account_remove_confirm_', ''), 10);
+            if (accId === 1) {
+              await this.answerCallback(callbackQuery.id, '🔒 Primary account cannot be deleted!', true);
+              break;
+            }
+            const result = bdPool.removeAccount(accId);
+            await this.answerCallback(callbackQuery.id, result.message, true);
+            const balText = await this.getProxyBalancesText();
+            await this.editMessage(chatId, msgId, balText, this.getBalancesKeyboard());
+
+          } else if (data.startsWith('account_remove_')) {
+            // ──── SELECT ACCOUNT TO REMOVE ────
+            const accId = parseInt(data.replace('account_remove_', ''), 10);
+            if (accId === 1) {
+              await this.answerCallback(callbackQuery.id, '🔒 Primary account cannot be deleted!', true);
+              break;
+            }
+            const accounts = bdPool.getAccounts();
+            const acc = accounts.find(a => a.id === accId);
+            if (!acc) {
+              await this.answerCallback(callbackQuery.id, '❌ Account not found!', true);
+              break;
+            }
+            await this.editMessage(chatId, msgId,
+              `\
+⚠️ <b>Are you sure you want to delete Account #${accId}?</b>
+
+┌─── Account Info ───┐
+│ 🆔 ID: <b>#${accId}</b>
+│ 📛 ${acc.name}
+│ 👤 SBR: <code>${(acc.sbr.user || '').slice(0, 35)}...</code>
+│ 🛡️ Proxy: ${acc.proxy.user ? '✅' : '❌'}
+└────────────────────┘
+
+<i>⚠️ This will also be removed from .env file!</i>`,
+              [
+                [
+                  { text: '✅ Yes, Delete', callback_data: `account_remove_confirm_${accId}` },
+                  { text: '❌ Cancel', callback_data: 'proxy_balances' }
+                ]
+              ]
+            );
+            await this.answerCallback(callbackQuery.id);
+
+          } else if (data.startsWith('account_edit_field_')) {
+            // ──── SELECT FIELD TO EDIT ────
+            const parts = data.replace('account_edit_field_', '').split('_');
+            const accId = parseInt(parts[0], 10);
+            const field = parts.slice(1).join('_');
+
+            const fieldLabels = {
+              'sbr_user': { label: 'SBR Browser Username', inputType: 'edit_account_sbr_user' },
+              'sbr_pass': { label: 'SBR Browser Password', inputType: 'edit_account_sbr_pass' },
+              'proxy_user': { label: 'ISP Proxy Username', inputType: 'edit_account_proxy_user' },
+              'proxy_pass': { label: 'ISP Proxy Password', inputType: 'edit_account_proxy_pass' },
+              'api_token': { label: 'API Token', inputType: 'edit_account_api_token' },
+              'name': { label: 'Account Name', inputType: 'edit_account_name' }
+            };
+
+            const fieldInfo = fieldLabels[field];
+            if (!fieldInfo) {
+              await this.answerCallback(callbackQuery.id, '❌ Unknown field', true);
+              break;
+            }
+
+            this.editingAccountId = accId;
+            this.awaitingInput = { type: fieldInfo.inputType };
+            await this.editMessage(chatId, msgId,
+              `✏️ <b>Account #${accId} — Edit ${fieldInfo.label}</b>\n\n📝 Send new value:`,
+              [[{ text: '❌ Cancel', callback_data: `account_edit_${accId}` }]]
+            );
+            await this.answerCallback(callbackQuery.id);
+
+          } else if (data.startsWith('account_edit_')) {
+            // ──── SELECT ACCOUNT TO EDIT (show field buttons) ────
+            this.awaitingInput = null;
+            this.editingAccountId = null;
+            const accId = parseInt(data.replace('account_edit_', ''), 10);
+            const accounts = bdPool.getAccounts();
+            const acc = accounts.find(a => a.id === accId);
+            if (!acc) {
+              await this.answerCallback(callbackQuery.id, '❌ Account not found!', true);
+              break;
+            }
+
+            const maskedPass = (acc.sbr.pass || '').slice(0, 4) + '••••';
+            await this.editMessage(chatId, msgId,
+              `\
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃         ✏️ <b>Edit Account #${accId}</b>         ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+┌─── Current Info ───┐
+│ 📛 <b>Name:</b> ${acc.name}
+│ 👤 <b>SBR User:</b>
+│    <code>${(acc.sbr.user || 'N/A').slice(0, 40)}</code>
+│ 🔑 <b>SBR Pass:</b> <code>${maskedPass}</code>
+│ 🛡️ <b>Proxy User:</b>
+│    <code>${(acc.proxy.user || 'Not set').slice(0, 40)}</code>
+│ 🔑 <b>Proxy Pass:</b> <code>${acc.proxy.pass ? (acc.proxy.pass.slice(0, 4) + '••••') : 'Not set'}</code>
+│ 🔑 <b>API Token:</b> ${acc.apiToken ? '✅ Set' : '❌ Not set'}
+└────────────────────┘
+
+<i>⬇️ Select the field you want to edit:</i>`,
+              [
+                [
+                  { text: '📛 Name', callback_data: `account_edit_field_${accId}_name` },
+                  { text: '👤 SBR User', callback_data: `account_edit_field_${accId}_sbr_user` }
+                ],
+                [
+                  { text: '🔑 SBR Pass', callback_data: `account_edit_field_${accId}_sbr_pass` },
+                  { text: '🛡️ Proxy User', callback_data: `account_edit_field_${accId}_proxy_user` }
+                ],
+                [
+                  { text: '🔐 Proxy Pass', callback_data: `account_edit_field_${accId}_proxy_pass` },
+                  { text: '🔑 API Token', callback_data: `account_edit_field_${accId}_api_token` }
+                ],
+                [{ text: '« Back to Balances', callback_data: 'proxy_balances' }]
+              ]
+            );
+            await this.answerCallback(callbackQuery.id);
+
+          } else if (data === 'add_acc_skip_proxy') {
+            // ──── SKIP PROXY USERNAME ────
+            this.lastAccountData = this.lastAccountData || {};
+            this.awaitingInput = { type: 'add_account_proxy_pass', accountData: this.lastAccountData };
+            await this.editMessage(chatId, msgId,
+              `⏭️ Proxy Username skipped\n\n📝 <b>Step 5/6:</b> Send ISP Proxy Password\n<i>Type /skip or click button to skip</i>`,
+              [[{ text: '⏭️ Skip', callback_data: 'add_acc_skip_proxy_pass' }, { text: '❌ Cancel', callback_data: 'proxy_balances' }]]
+            );
+            await this.answerCallback(callbackQuery.id);
+
+          } else if (data === 'add_acc_skip_proxy_pass') {
+            // ──── SKIP PROXY PASSWORD ────
+            this.lastAccountData = this.lastAccountData || {};
+            this.awaitingInput = { type: 'add_account_api_token', accountData: this.lastAccountData };
+            await this.editMessage(chatId, msgId,
+              `⏭️ Proxy Password skipped\n\n📝 <b>Step 6/6:</b> Send API Token (For balance checking)\n<i>Type /skip or click button to skip</i>`,
+              [[{ text: '⏭️ Skip', callback_data: 'add_acc_skip_token' }, { text: '❌ Cancel', callback_data: 'proxy_balances' }]]
+            );
+            await this.answerCallback(callbackQuery.id);
+
+          } else if (data === 'add_acc_skip_token') {
+            // ──── SKIP API TOKEN & SAVE ────
+            const accountData = this.lastAccountData || {};
+            const result = bdPool.addAccount(accountData);
+            this.lastAccountData = null;
+            this.awaitingInput = null;
+
+            if (result.success) {
+              await this.editMessage(chatId, msgId,
+                `\
+✅ <b>Account Successfully Added!</b>
+
+┌─── Account Details ───┐
+│ 🆔 ID: <b>#${result.id}</b>
+│ 📛 Name: <b>${accountData.name || 'Unnamed'}</b>
+│ 👤 SBR User: <code>${(accountData.sbrUser || '').slice(0, 30)}...</code>
+│ 🛡️ Proxy: ${accountData.proxyUser ? '✅ Set' : '❌ Not set'}
+│ 🔑 API Token: ❌ Skipped
+└───────────────────────┘
+
+<i>💡 Saved to .env file. Will persist after restart.</i>`,
+                this.getBalancesKeyboard()
+              );
+            } else {
+              await this.editMessage(chatId, msgId,
+                `❌ <b>Failed:</b> ${result.message}`,
+                this.getBalancesKeyboard()
+              );
+            }
+            await this.answerCallback(callbackQuery.id);
+
           } else {
             await this.answerCallback(callbackQuery.id, '❓ Unknown action');
           }
@@ -1432,14 +1721,11 @@ ${rows}
         break;
 
       case '/balance':
-      case '/balances': {
+      case '/balances':
+      case '/account':
+      case '/accounts': {
         const balText = await this.getProxyBalancesText();
-        await this.sendMessageWithKeyboard(balText, [
-          [
-            { text: '🔄 Refresh Balances', callback_data: 'proxy_balances' },
-            { text: '🏠 Main Menu', callback_data: 'main_menu' }
-          ]
-        ]);
+        await this.sendMessageWithKeyboard(balText, this.getBalancesKeyboard());
         break;
       }
 
@@ -1547,6 +1833,13 @@ ${rows}
     const text = (message.text || '').trim();
     const inputType = this.awaitingInput.type;
     this.awaitingInput = null;
+
+    if (text.toLowerCase() === '/cancel' || text.toLowerCase() === 'cancel') {
+      this.lastAccountData = null;
+      this.editingAccountId = null;
+      await this.sendMessageWithKeyboard('❌ Operation cancelled.', this.getBalancesKeyboard());
+      return;
+    }
 
     switch (inputType) {
       case 'add_link': {
@@ -1812,6 +2105,211 @@ ${rows}
         );
         break;
       }
+
+      // ──── ADD ACCOUNT MULTI-STEP FLOW ────
+      case 'add_account_name': {
+        if (!text || text.length < 1) {
+          await this.sendMessageWithKeyboard('❌ Name is required!', [[{ text: '💳 Back', callback_data: 'proxy_balances' }]]);
+          return;
+        }
+        this.lastAccountData = { name: text };
+        this.awaitingInput = { type: 'add_account_sbr_user', accountData: { name: text } };
+        await this.sendMessageWithKeyboard(
+          `✅ Name: <b>${text}</b>\n\n📝 <b>Step 2/6:</b> Send SBR Browser Username\n<i>Example: brd-customer-hl_xxxxx-zone-scraping_browser1</i>`,
+          [[{ text: '❌ Cancel', callback_data: 'proxy_balances' }]]
+        );
+        break;
+      }
+
+      case 'add_account_sbr_user': {
+        if (!text || text.length < 5) {
+          await this.sendMessageWithKeyboard('❌ Invalid username! (min 5 chars)', [[{ text: '💳 Back', callback_data: 'proxy_balances' }]]);
+          return;
+        }
+        const data = this.lastAccountData || {};
+        data.sbrUser = text;
+        this.lastAccountData = data;
+        this.awaitingInput = { type: 'add_account_sbr_pass', accountData: data };
+        await this.sendMessageWithKeyboard(
+          `✅ SBR Username set\n\n📝 <b>Step 3/6:</b> Send SBR Browser Password`,
+          [[{ text: '❌ Cancel', callback_data: 'proxy_balances' }]]
+        );
+        break;
+      }
+
+      case 'add_account_sbr_pass': {
+        if (!text || text.length < 3) {
+          await this.sendMessageWithKeyboard('❌ Invalid password! (min 3 chars)', [[{ text: '💳 Back', callback_data: 'proxy_balances' }]]);
+          return;
+        }
+        const data = this.lastAccountData || {};
+        data.sbrPass = text;
+        this.lastAccountData = data;
+        this.awaitingInput = { type: 'add_account_proxy_user', accountData: data };
+        await this.sendMessageWithKeyboard(
+          `✅ SBR Password set\n\n📝 <b>Step 4/6:</b> Send ISP Proxy Username\n<i>Type /skip or click button to skip</i>`,
+          [[{ text: '⏭️ Skip', callback_data: 'add_acc_skip_proxy' }, { text: '❌ Cancel', callback_data: 'proxy_balances' }]]
+        );
+        break;
+      }
+
+      case 'add_account_proxy_user': {
+        const data = this.lastAccountData || {};
+        const isSkip = text.toLowerCase() === '/skip' || text.toLowerCase() === 'skip';
+        if (!isSkip && text.length >= 3) {
+          data.proxyUser = text;
+        }
+        this.lastAccountData = data;
+        this.awaitingInput = { type: 'add_account_proxy_pass', accountData: data };
+        await this.sendMessageWithKeyboard(
+          `${data.proxyUser ? '✅ Proxy Username set' : '⏭️ Proxy Username skipped'}\n\n📝 <b>Step 5/6:</b> Send ISP Proxy Password\n<i>Type /skip or click button to skip</i>`,
+          [[{ text: '⏭️ Skip', callback_data: 'add_acc_skip_proxy_pass' }, { text: '❌ Cancel', callback_data: 'proxy_balances' }]]
+        );
+        break;
+      }
+
+      case 'add_account_proxy_pass': {
+        const data = this.lastAccountData || {};
+        const isSkip = text.toLowerCase() === '/skip' || text.toLowerCase() === 'skip';
+        if (!isSkip && text.length >= 3) {
+          data.proxyPass = text;
+        }
+        this.lastAccountData = data;
+        this.awaitingInput = { type: 'add_account_api_token', accountData: data };
+        await this.sendMessageWithKeyboard(
+          `${data.proxyPass ? '✅ Proxy Password set' : '⏭️ Proxy Password skipped'}\n\n📝 <b>Step 6/6:</b> Send API Token (For balance checking)\n<i>Type /skip or click button to skip</i>`,
+          [[{ text: '⏭️ Skip', callback_data: 'add_acc_skip_token' }, { text: '❌ Cancel', callback_data: 'proxy_balances' }]]
+        );
+        break;
+      }
+
+      case 'add_account_api_token': {
+        const data = this.lastAccountData || {};
+        const isSkip = text.toLowerCase() === '/skip' || text.toLowerCase() === 'skip';
+        if (!isSkip && text.length >= 3) {
+          data.apiToken = text;
+        }
+
+        // Save the account
+        const result = bdPool.addAccount(data);
+        this.lastAccountData = null;
+        this.awaitingInput = null;
+
+        if (result.success) {
+          await this.sendMessageWithKeyboard(
+            `\
+✅ <b>Account Successfully Added!</b>
+
+┌─── Account Details ───┐
+│ 🆔 ID: <b>#${result.id}</b>
+│ 📛 Name: <b>${data.name}</b>
+│ 👤 SBR User: <code>${(data.sbrUser || '').slice(0, 30)}...</code>
+│ 🛡️ Proxy: ${data.proxyUser ? '✅ Set' : '❌ Not set'}
+│ 🔑 API Token: ${data.apiToken ? '✅ Set' : '❌ Not set'}
+└───────────────────────┘
+
+<i>💡 Saved to .env file. Will persist after restart.</i>`,
+            this.getBalancesKeyboard()
+          );
+        } else {
+          await this.sendMessageWithKeyboard(
+            `❌ <b>Failed:</b> ${result.message}`,
+            this.getBalancesKeyboard()
+          );
+        }
+        break;
+      }
+
+      // ──── EDIT ACCOUNT INPUT HANDLERS ────
+      case 'edit_account_sbr_user': {
+        if (!text || text.length < 5) {
+          await this.sendMessageWithKeyboard('❌ Invalid username!', [[{ text: '💳 Back', callback_data: 'proxy_balances' }]]);
+          return;
+        }
+        const accId = this.editingAccountId;
+        this.editingAccountId = null;
+        const result = bdPool.editAccount(accId, { sbrUser: text });
+        await this.sendMessageWithKeyboard(
+          `${result.success ? '✅' : '❌'} ${result.message}`,
+          this.getBalancesKeyboard()
+        );
+        break;
+      }
+
+      case 'edit_account_sbr_pass': {
+        if (!text || text.length < 3) {
+          await this.sendMessageWithKeyboard('❌ Invalid password!', [[{ text: '💳 Back', callback_data: 'proxy_balances' }]]);
+          return;
+        }
+        const accId = this.editingAccountId;
+        this.editingAccountId = null;
+        const result = bdPool.editAccount(accId, { sbrPass: text });
+        await this.sendMessageWithKeyboard(
+          `${result.success ? '✅' : '❌'} ${result.message}`,
+          this.getBalancesKeyboard()
+        );
+        break;
+      }
+
+      case 'edit_account_proxy_user': {
+        if (!text || text.length < 3) {
+          await this.sendMessageWithKeyboard('❌ Invalid username!', [[{ text: '💳 Back', callback_data: 'proxy_balances' }]]);
+          return;
+        }
+        const accId = this.editingAccountId;
+        this.editingAccountId = null;
+        const result = bdPool.editAccount(accId, { proxyUser: text });
+        await this.sendMessageWithKeyboard(
+          `${result.success ? '✅' : '❌'} ${result.message}`,
+          this.getBalancesKeyboard()
+        );
+        break;
+      }
+
+      case 'edit_account_proxy_pass': {
+        if (!text || text.length < 3) {
+          await this.sendMessageWithKeyboard('❌ Invalid password!', [[{ text: '💳 Back', callback_data: 'proxy_balances' }]]);
+          return;
+        }
+        const accId = this.editingAccountId;
+        this.editingAccountId = null;
+        const result = bdPool.editAccount(accId, { proxyPass: text });
+        await this.sendMessageWithKeyboard(
+          `${result.success ? '✅' : '❌'} ${result.message}`,
+          this.getBalancesKeyboard()
+        );
+        break;
+      }
+
+      case 'edit_account_api_token': {
+        if (!text || text.length < 3) {
+          await this.sendMessageWithKeyboard('❌ Invalid token!', [[{ text: '💳 Back', callback_data: 'proxy_balances' }]]);
+          return;
+        }
+        const accId = this.editingAccountId;
+        this.editingAccountId = null;
+        const result = bdPool.editAccount(accId, { apiToken: text });
+        await this.sendMessageWithKeyboard(
+          `${result.success ? '✅' : '❌'} ${result.message}`,
+          this.getBalancesKeyboard()
+        );
+        break;
+      }
+
+      case 'edit_account_name': {
+        if (!text || text.length < 1) {
+          await this.sendMessageWithKeyboard('❌ Invalid name!', [[{ text: '💳 Back', callback_data: 'proxy_balances' }]]);
+          return;
+        }
+        const accId = this.editingAccountId;
+        this.editingAccountId = null;
+        const result = bdPool.editAccount(accId, { name: text });
+        await this.sendMessageWithKeyboard(
+          `${result.success ? '✅' : '❌'} ${result.message}`,
+          this.getBalancesKeyboard()
+        );
+        break;
+      }
     }
   }
 
@@ -1952,6 +2450,8 @@ ${rows}
     const rate = s && s.totalAttempts > 0
       ? ((s.successes / s.totalAttempts) * 100).toFixed(1) : '100.0';
     const slotTag = slotId ? ` <i>[Slot #${slotId}]</i>` : '';
+    const modeInfo = getExecutionModeDisplay(data, proxyInfo);
+    const accountLine = modeInfo.account ? `\n├ 👤 Account: <b>${modeInfo.account}</b>` : '';
 
     this.sendMessageWithKeyboard(
 `✅ <b>Click #${attempt} SUCCESS</b>${slotTag}
@@ -1960,6 +2460,7 @@ ${rows}
 ➡️ ${destination}
 
 ├ 🌍 ${countryDisplay}
+├ ⚙️ Mode: <b>${modeInfo.modeText}</b>${accountLine}
 ├ 🌐 IP: <code>${ip}</code>
 ├ ⏱️ Duration: <b>${durationSec}s</b>
 ├ 🔄 Cycle #${cycle} [${linkIndex}/${totalLinks}]
@@ -1988,6 +2489,8 @@ ${rows}
     const rate = s && s.totalAttempts > 0
       ? ((s.successes / s.totalAttempts) * 100).toFixed(1) : '0.0';
     const slotTag = slotId ? ` <i>[Slot #${slotId}]</i>` : '';
+    const modeInfo = getExecutionModeDisplay(data, proxyInfo);
+    const accountLine = modeInfo.account ? `\n├ 👤 Account: <b>${modeInfo.account}</b>` : '';
 
     this.sendMessageWithKeyboard(
 `❌ <b>Click #${attempt} FAILED</b>${slotTag}
@@ -1996,6 +2499,7 @@ ${rows}
 ⚠️ <code>${cleanError}</code>
 
 ├ 🌍 ${countryDisplay}
+├ ⚙️ Mode: <b>${modeInfo.modeText}</b>${accountLine}
 ├ ⏱️ Duration: <b>${durationSec}s</b>
 ├ 🔄 Cycle #${cycle} [${linkIndex}/${totalLinks}]
 ├ 📈 Rate: ${rate}%

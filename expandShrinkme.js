@@ -360,9 +360,13 @@ async function _expandShrinkmeOnce(shortlinkUrl, options = {}, attempt = 1) {
       country: ipInfo.country,
       countryCode: ipInfo.countryCode,
       city: ipInfo.city || '',
-      source: proxyConfig.source,
-      sessionId: proxyConfig.sessionId || '',
-      latencyMs: ipInfo.latencyMs || 0
+      source: proxyConfig ? proxyConfig.source : 'Direct',
+      sessionId: proxyConfig ? proxyConfig.sessionId : '',
+      accountId: proxyConfig ? proxyConfig.accountId : null,
+      accountName: proxyConfig ? proxyConfig.accountName : null,
+      latencyMs: ipInfo.latencyMs || 0,
+      mode: 'proxy',
+      engine: 'Proxy'
     };
   }
 

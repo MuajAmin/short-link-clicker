@@ -118,7 +118,9 @@ async function expandOuo(shortlinkUrl, options = {}) {
     sessionId: sbrConfig.sessionId,
     accountId: sbrConfig.accountId,
     accountName: sbrConfig.accountName,
-    bandwidthKB: 0
+    bandwidthKB: 0,
+    mode: 'scraping_browser',
+    engine: 'Browser API'
   };
 
   if (options.context) {
@@ -436,13 +438,46 @@ async function expandOuo(shortlinkUrl, options = {}) {
 
     await navFinal;
 
-    // Clean up listeners
+    // Settle destination URL with listeners active (handles delayed 302 redirects and meta-refreshes)
+    let destinationUrl = page.url();
+    const waitDeadline = Date.now() + 12000;
+    while (Date.now() < waitDeadline) {
+      destinationUrl = page.url();
+      if (isValidExternalUrl(destinationUrl)) {
+        log(`[Step 3] Destination URL confirmed via page.url(): ${destinationUrl}`);
+        break;
+      }
+      if (capturedDestUrl && isValidExternalUrl(capturedDestUrl)) {
+        destinationUrl = capturedDestUrl;
+        log(`[Step 3] Destination URL confirmed via captured redirect: ${destinationUrl}`);
+        break;
+      }
+
+      // Check for meta-refresh or external link on the intermediate page
+      try {
+        const bodyRedirect = await page.evaluate(() => {
+          const meta = document.querySelector('meta[http-equiv="refresh" i]');
+          if (meta && meta.content) {
+            const m = meta.content.match(/url=['"]?([^'"]+)['"]?/i);
+            if (m) return m[1];
+          }
+          const a = document.querySelector('a[href^="http"]');
+          if (a && !a.href.includes('ouo.io') && !a.href.includes('ouo.press')) return a.href;
+          return null;
+        });
+        if (bodyRedirect && isValidExternalUrl(bodyRedirect)) {
+          destinationUrl = bodyRedirect;
+          log(`[Step 3] Destination URL resolved via page content: ${destinationUrl}`);
+          break;
+        }
+      } catch (_) {}
+
+      await new Promise(r => setTimeout(r, 1000));
+    }
+
+    // Clean up listeners after settling
     page.off('framenavigated', frameNavHandler);
     page.off('response', responseHandler);
-
-    // Settle destination URL
-    await new Promise(r => setTimeout(r, 2000));
-    let destinationUrl = page.url();
 
     // If browser landed on chrome-error, ouo internal page, blank or data URI, recover real destination URL
     if (!isValidExternalUrl(destinationUrl)) {

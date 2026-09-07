@@ -683,7 +683,23 @@ async function runSlot(slotId) {
     let isSuccess = false;
     let finalResult = '';
     let durationMs = 0;
-    let expandContext = {};
+
+    const initialEngineMode = isOuo(currentLink)
+      ? 'scraping_browser'
+      : (isDroplink(currentLink) || isShrinkme(currentLink) ? 'local' : slotEngineMode);
+    const initialEngine = (initialEngineMode === 'scraping_browser' || isOuo(currentLink))
+      ? 'Browser API'
+      : 'Proxy';
+
+    let expandContext = {
+      proxyDetails: {
+        country: targetCountry || 'ANY',
+        countryCode: targetCountry || 'ANY',
+        mode: initialEngineMode,
+        engine: initialEngine,
+        ip: initialEngine === 'Browser API' ? 'ScrapingBrowser' : 'Pending...'
+      }
+    };
 
     try {
       const CLICK_TIMEOUT_MS = 270000;
@@ -751,7 +767,15 @@ async function runSlot(slotId) {
           ).catch(() => {});
 
           await slotSleep(slotId, 3000);
-          expandContext = {};
+          expandContext = {
+            proxyDetails: {
+              country: targetCountry || 'ANY',
+              countryCode: targetCountry || 'ANY',
+              mode: initialEngineMode,
+              engine: initialEngine,
+              ip: initialEngine === 'Browser API' ? 'ScrapingBrowser' : 'Pending...'
+            }
+          };
           targetCountry = allocateCountryForSlot(slotId);
           expandOutput = await attemptExpand(targetCountry);
         } else {
@@ -767,7 +791,15 @@ async function runSlot(slotId) {
           if (isRetryable && isRunning && !isPaused) {
             logWarning(`[Slot #${slotId}] Attempt failed on ${currentLink} (${firstErr.message}). Retrying once with fresh session in 5s...`);
             await slotSleep(slotId, 5000);
-            expandContext = {};
+            expandContext = {
+              proxyDetails: {
+                country: targetCountry || 'ANY',
+                countryCode: targetCountry || 'ANY',
+                mode: initialEngineMode,
+                engine: initialEngine,
+                ip: initialEngine === 'Browser API' ? 'ScrapingBrowser' : 'Pending...'
+              }
+            };
             targetCountry = allocateCountryForSlot(slotId);
             expandOutput = await attemptExpand(targetCountry);
           } else {
@@ -850,6 +882,13 @@ async function runSlot(slotId) {
       stats.countryStats[countryCode] = (stats.countryStats[countryCode] || 0) + 1;
     }
 
+    const isBrowserApi =
+      proxyInfo.mode === 'scraping_browser' ||
+      proxyInfo.engine === 'Browser API' ||
+      slotEngineMode === 'scraping_browser' ||
+      isOuo(currentLink);
+    const logModeTag = isBrowserApi ? '☁️ Cloud API' : '🖥️ Local Proxy';
+
     stats.lastClick = {
       attempt: stats.totalAttempts,
       slotId,
@@ -857,8 +896,10 @@ async function runSlot(slotId) {
       link: currentLink,
       result: finalResult,
       country: countryCode,
-      ip: proxyInfo.ip || 'Unknown',
-      isp: proxyInfo.isp || 'Bright Data ISP',
+      ip: proxyInfo.ip || (isBrowserApi ? 'ScrapingBrowser' : 'Unknown'),
+      isp: proxyInfo.isp || (isBrowserApi ? 'Bright Data Scraping Browser' : 'Bright Data ISP'),
+      mode: isBrowserApi ? 'Browser API' : 'Proxy',
+      account: proxyInfo.accountName || (proxyInfo.accountId ? `Account #${proxyInfo.accountId}` : null),
       durationMs,
       timestamp: Date.now()
     };
@@ -870,7 +911,7 @@ async function runSlot(slotId) {
       if (expandContext.proxyDetails && expandContext.proxyDetails.accountId) {
         bdPool.markAccountHealthy(expandContext.proxyDetails.accountId);
       }
-      logSuccess(`[Slot #${slotId}] [#${stats.totalAttempts}] ${currentLink} -> ${colors.bold}${finalResult}${colors.reset} (${(durationMs / 1000).toFixed(1)}s)`);
+      logSuccess(`[Slot #${slotId}] [#${stats.totalAttempts}] [${logModeTag}] ${currentLink} -> ${colors.bold}${finalResult}${colors.reset} (${(durationMs / 1000).toFixed(1)}s)`);
       tgBot.sendClickSuccess({
         attempt: stats.totalAttempts,
         slotId,
@@ -881,11 +922,13 @@ async function runSlot(slotId) {
         cycle: item.cycle,
         linkIndex: item.linkIndex,
         totalLinks: item.totalLinks,
-        nextDelaySec
+        nextDelaySec,
+        mode: isBrowserApi ? 'browser_api' : 'proxy',
+        slotMode: slotEngineMode
       });
     } else {
       stats.failures += 1;
-      logFailure(`[Slot #${slotId}] [#${stats.totalAttempts}] ${currentLink} failed: ${finalResult} (${(durationMs / 1000).toFixed(1)}s)`);
+      logFailure(`[Slot #${slotId}] [#${stats.totalAttempts}] [${logModeTag}] ${currentLink} failed: ${finalResult} (${(durationMs / 1000).toFixed(1)}s)`);
       tgBot.sendClickFailure({
         attempt: stats.totalAttempts,
         slotId,
@@ -896,7 +939,9 @@ async function runSlot(slotId) {
         cycle: item.cycle,
         linkIndex: item.linkIndex,
         totalLinks: item.totalLinks,
-        nextDelaySec
+        nextDelaySec,
+        mode: isBrowserApi ? 'browser_api' : 'proxy',
+        slotMode: slotEngineMode
       });
     }
 
