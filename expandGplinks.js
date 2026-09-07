@@ -1867,6 +1867,20 @@ async function expandGplinks(shortlinkUrl, options = {}) {
           }).catch(() => {});
 
           await new Promise(r => setTimeout(r, 4000));
+
+          // Check AJAX-captured destination first (the /links/go response handler)
+          if (capturedDestinationUrl) {
+            destinationUrl = capturedDestinationUrl;
+            log('Phase 3: Got destination from /links/go AJAX after form submit:', destinationUrl);
+            break;
+          }
+          // Check in-page interceptor
+          const postSubmitDest = await page.evaluate(() => window.__gplinks_destination).catch(() => null);
+          if (postSubmitDest && isFinalUrl(postSubmitDest)) {
+            destinationUrl = postSubmitDest;
+            log('Phase 3: Got destination from in-page interceptor after form submit:', destinationUrl);
+            break;
+          }
           const afterClick = page.url();
           if (isFinalUrl(afterClick)) {
             destinationUrl = afterClick;
@@ -1882,11 +1896,24 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     page.off('response', phase3ResponseHandler);
 
     if (!destinationUrl) {
-      const finalCheck = page.url();
-      if (isFinalUrl(finalCheck)) {
-        destinationUrl = finalCheck;
-      } else {
-        throw new Error(`Timed out waiting for destination link on ${page.url()}`);
+      // Final fallback: check AJAX-captured destination
+      if (capturedDestinationUrl && isFinalUrl(capturedDestinationUrl)) {
+        destinationUrl = capturedDestinationUrl;
+      }
+      // Final fallback: check in-page interceptor variable
+      if (!destinationUrl) {
+        const lastChanceDest = await page.evaluate(() => window.__gplinks_destination).catch(() => null);
+        if (lastChanceDest && isFinalUrl(lastChanceDest)) {
+          destinationUrl = lastChanceDest;
+        }
+      }
+      if (!destinationUrl) {
+        const finalCheck = page.url();
+        if (isFinalUrl(finalCheck)) {
+          destinationUrl = finalCheck;
+        } else {
+          throw new Error(`Timed out waiting for destination link on ${page.url()}`);
+        }
       }
     }
 
