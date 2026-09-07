@@ -595,14 +595,17 @@ async function checkAllAccountBalances() {
   for (const acc of accounts) {
     let bal = null;
     let credit = null;
+    let pendingCosts = null;
     if (acc.apiToken) {
       const data = await fetchBalance(acc.apiToken);
       if (data && typeof data.balance === 'number') {
         bal = data.balance;
         credit = typeof data.credit === 'number' ? data.credit : null;
+        pendingCosts = typeof data.pending_costs === 'number' ? data.pending_costs : null;
         const health = accountHealth.get(acc.id) || {};
         health.balance = bal;
         health.credit = credit;
+        health.pendingCosts = pendingCosts;
         accountHealth.set(acc.id, health);
 
         // If balance is 0 or negative, automatically mark failed
@@ -618,6 +621,7 @@ async function checkAllAccountBalances() {
       name: acc.name,
       balance: bal,
       credit: credit,
+      pendingCosts: pendingCosts,
       isHealthy: currentHealth ? (currentHealth.isHealthy !== false) : true,
       failReason: currentHealth ? currentHealth.failReason : ''
     });
@@ -643,6 +647,7 @@ function getAccountHealthStatus() {
       isHealthy: isAccountHealthy(acc),
       balance: health.balance !== undefined ? health.balance : null,
       credit: health.credit !== undefined ? health.credit : null,
+      pendingCosts: health.pendingCosts !== undefined ? health.pendingCosts : null,
       consecutiveFails: health.consecutiveFails || 0,
       failReason: health.failReason || '',
       cooldownMinutesRemaining: cooldownRemaining
