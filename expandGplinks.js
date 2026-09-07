@@ -564,8 +564,8 @@ async function expandGplinks(shortlinkUrl, options = {}) {
               return;
             }
 
-            // 1. NEVER block: Cloudflare Turnstile & challenges
-            if (url.includes('challenges.cloudflare.com') || url.includes('cloudflare.com/cdn-cgi/challenge-platform')) {
+            // 1. NEVER block: Cloudflare Turnstile & ALL Cloudflare resources
+            if (url.includes('cloudflare.com') || url.includes('cloudflare.net') || url.includes('turnstile') || url.includes('cf-beacon') || url.includes('cdn-cgi')) {
               allowedRequestsCount++;
               await cdpClient.send('Fetch.continueRequest', { requestId }).catch(() => {});
               return;
@@ -575,7 +575,12 @@ async function expandGplinks(shortlinkUrl, options = {}) {
             if (url.includes('gplinks.co') || url.includes('gplinks.com')) {
               if (type === 'media' || type === 'font') {
                 blockedRequestsCount++;
-                await cdpClient.send('Fetch.failRequest', { requestId, errorReason: 'Failed' }).catch(() => {});
+                await cdpClient.send('Fetch.fulfillRequest', {
+                  requestId,
+                  responseCode: 200,
+                  responseHeaders: [{ name: 'Content-Type', value: 'application/octet-stream' }, { name: 'Content-Length', value: '0' }],
+                  body: ''
+                }).catch(() => {});
                 return;
               }
               allowedRequestsCount++;
@@ -587,7 +592,12 @@ async function expandGplinks(shortlinkUrl, options = {}) {
             const isMediaStream = url.includes('.mp4') || url.includes('.webm') || url.includes('.m3u8') || url.includes('.ts');
             if (type === 'media' || type === 'font' || isMediaStream) {
               blockedRequestsCount++;
-              await cdpClient.send('Fetch.failRequest', { requestId, errorReason: 'Failed' }).catch(() => {});
+              await cdpClient.send('Fetch.fulfillRequest', {
+                requestId,
+                responseCode: 200,
+                responseHeaders: [{ name: 'Content-Type', value: 'application/octet-stream' }, { name: 'Content-Length', value: '0' }],
+                body: ''
+              }).catch(() => {});
               return;
             }
 
@@ -644,15 +654,20 @@ async function expandGplinks(shortlinkUrl, options = {}) {
                 }).catch(() => {});
                 return;
               }
-              // Block ALL other images (article images, thumbnails etc.)
-              blockedRequestsCount++;
-              await cdpClient.send('Fetch.failRequest', { requestId, errorReason: 'Failed' }).catch(() => {});
+              // Return 1x1 GIF instead of failing (prevents ERR_BLOCKED_BY_CLIENT detection)
+              mockedRequestsCount++;
+              await cdpClient.send('Fetch.fulfillRequest', {
+                requestId,
+                responseCode: 200,
+                responseHeaders: [{ name: 'Content-Type', value: 'image/gif' }],
+                body: TRANSPARENT_1PX_GIF.toString('base64')
+              }).catch(() => {});
               return;
             }
 
-            // 9. Block third-party iframes with empty HTML
+            // 9. Block third-party iframes with empty HTML (except Cloudflare/Turnstile)
             if (type === 'sub_frame' || type === 'iframe') {
-              if (!url.includes('challenges.cloudflare.com') && !url.includes('gplinks.co') && !url.includes('gplinks.com')) {
+              if (!url.includes('cloudflare.com') && !url.includes('cloudflare.net') && !url.includes('turnstile') && !url.includes('gplinks.co') && !url.includes('gplinks.com')) {
                 mockedRequestsCount++;
                 await cdpClient.send('Fetch.fulfillRequest', {
                   requestId,
@@ -861,8 +876,8 @@ async function expandGplinks(shortlinkUrl, options = {}) {
         return;
       }
 
-      // 1. NEVER block: Cloudflare Turnstile & verification challenges
-      if (url.includes('challenges.cloudflare.com') || url.includes('cloudflare.com/cdn-cgi/challenge-platform')) {
+      // 1. NEVER block: Cloudflare Turnstile & ALL Cloudflare resources
+      if (url.includes('cloudflare.com') || url.includes('cloudflare.net') || url.includes('turnstile') || url.includes('cf-beacon') || url.includes('cdn-cgi')) {
         allowedRequestsCount++;
         req.continue().catch(() => {});
         return;
@@ -947,9 +962,9 @@ async function expandGplinks(shortlinkUrl, options = {}) {
         return;
       }
 
-      // 9. Block third-party ad iframes (sub_frame) with an empty document
+      // 9. Block third-party ad iframes (sub_frame) with an empty document (except Cloudflare/Turnstile)
       if (type === 'sub_frame') {
-        if (!url.includes('challenges.cloudflare.com') && !url.includes('gplinks.co') && !url.includes('gplinks.com')) {
+        if (!url.includes('cloudflare.com') && !url.includes('cloudflare.net') && !url.includes('turnstile') && !url.includes('gplinks.co') && !url.includes('gplinks.com')) {
           mockedRequestsCount++;
           req.respond({
             status: 200,
@@ -1824,23 +1839,96 @@ async function expandGplinks(shortlinkUrl, options = {}) {
           break;
         }
 
-        // If Turnstile is still pending after 10s, attempt iframe box click ONLY in Local mode
+        // If Turnstile is still pending, attempt solving ONLY in Local mode
         // (In Scraping Browser mode, the cloud solver handles interaction; manual clicks cause event conflicts)
         const elapsedP3 = Date.now() - phase3Start;
-        if (!isScrapingBrowser && elapsedP3 > 10000 && info.tokenLen === 0) {
-          try {
-            const frames = page.frames();
-            for (const f of frames) {
-              if (f.url().includes('cloudflare') || f.url().includes('turnstile') || f.url().includes('challenge')) {
-                const box = await f.$('input[type="checkbox"], .ctp-checkbox-label, #challenge-stage, .mark, .cb-lb');
-                if (box) {
-                  await box.click().catch(() => {});
-                  log('Attempted click on Turnstile challenge box in iframe (Local mode)');
-                  break;
+        if (!isScrapingBrowser && info.tokenLen === 0) {
+          // Strategy 1: Click the Turnstile widget container directly via CDP (bounding box)
+          // This is more reliable than trying to find elements inside cross-origin iframes
+          if (elapsedP3 > 5000) {
+            try {
+              // Find the Turnstile container or iframe element on the MAIN page
+              const turnstileBox = await page.evaluate(() => {
+                const selectors = [
+                  '.cf-turnstile', '[data-sitekey]', 'iframe[src*="cloudflare"]',
+                  'iframe[src*="turnstile"]', '#captchaLinksGo', '.turnstile-container',
+                  '.h-captcha', 'iframe[src*="challenge"]'
+                ];
+                for (const sel of selectors) {
+                  const el = document.querySelector(sel);
+                  if (el) {
+                    const rect = el.getBoundingClientRect();
+                    if (rect.width > 0 && rect.height > 0) {
+                      return {
+                        x: rect.x + rect.width / 2,
+                        y: rect.y + rect.height / 2,
+                        w: rect.width,
+                        h: rect.height,
+                        sel
+                      };
+                    }
+                  }
+                }
+                return null;
+              }).catch(() => null);
+
+              if (turnstileBox && elapsedP3 % 5000 < 2000) {
+                // CDP-level mouse click at the center of the Turnstile widget
+                log(`Clicking Turnstile widget at (${turnstileBox.x.toFixed(0)}, ${turnstileBox.y.toFixed(0)}) [${turnstileBox.sel}] size: ${turnstileBox.w.toFixed(0)}x${turnstileBox.h.toFixed(0)}`);
+                await page.mouse.click(turnstileBox.x, turnstileBox.y).catch(() => {});
+                await new Promise(r => setTimeout(r, 500));
+              }
+            } catch (_) {}
+
+            // Strategy 2: Try clicking inside the Turnstile iframe directly
+            try {
+              const frames = page.frames();
+              for (const f of frames) {
+                if (f.url().includes('cloudflare') || f.url().includes('turnstile') || f.url().includes('challenge')) {
+                  // Try multiple selectors for different Turnstile versions
+                  const box = await f.$('input[type="checkbox"], .ctp-checkbox-label, #challenge-stage, .mark, .cb-lb, label, .spacer, body');
+                  if (box) {
+                    await box.click().catch(() => {});
+                    log('Attempted click on Turnstile element inside iframe (Local mode)');
+                    break;
+                  }
                 }
               }
-            }
-          } catch (_) {}
+            } catch (_) {}
+          }
+        }
+
+        // If Turnstile solved but button is still disabled, try direct AJAX form submission
+        if (info.tokenLen > 50 && info.btnDisabled !== false) {
+          log(`Turnstile solved (tokenLen=${info.tokenLen}) but button still disabled. Trying direct AJAX submission...`);
+          const ajaxResult = await page.evaluate(async () => {
+            try {
+              const form = document.querySelector('#go-link');
+              if (!form) return { error: 'No #go-link form' };
+              const token = form.querySelector('input[name="_token"]');
+              const cfToken = form.querySelector('input[name="cf-turnstile-response"]');
+              if (!token || !cfToken || !cfToken.value) return { error: 'Missing tokens' };
+              const formData = new URLSearchParams();
+              formData.append('_token', token.value);
+              formData.append('cf-turnstile-response', cfToken.value);
+              const action = form.action || (window.location.origin + '/links/go');
+              const res = await fetch(action, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+                  'X-Requested-With': 'XMLHttpRequest'
+                },
+                credentials: 'same-origin',
+                body: formData.toString()
+              });
+              return await res.json();
+            } catch (e) { return { error: e.message }; }
+          }).catch(() => ({ error: 'evaluate failed' }));
+          log('Direct AJAX result:', JSON.stringify(ajaxResult));
+          if (ajaxResult && ajaxResult.url && ajaxResult.status === 'success') {
+            capturedDestinationUrl = ajaxResult.url;
+            log('Captured destination from direct AJAX:', ajaxResult.url);
+          }
         }
 
         // Fast-fail IMMEDIATELY if Bright Data cloud captcha solver reported solve_failed or error
