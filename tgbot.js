@@ -846,15 +846,54 @@ ${statusIcon} <b>Status:</b> <code>${statusText}</code>  •  <b>Attempt:</b> <c
       await bdPool.checkAllAccountBalances();
       const statusList = bdPool.getAccountHealthStatus();
 
+      const FREE_TIER_CREDIT = 5.00; // Bright Data free tier = $5.00
+
+      let totalCreditUsed = 0;
+      let totalCreditRemaining = 0;
+      let accountsWithCredit = 0;
+
       const rows = statusList.map((acc, idx) => {
         const isLast = idx === statusList.length - 1;
         const prefix = isLast ? '└' : '├';
+        const subPrefix = isLast ? '   ' : '│  ';
         const balStr = acc.balance !== null ? `<code>$${acc.balance.toFixed(2)}</code>` : '<code>Active</code>';
         const healthEmoji = acc.isHealthy ? '🟢' : '🔴';
         const statusLabel = acc.isHealthy ? '<code>LIVE</code>' : `<code>FAILOVER (${acc.cooldownMinutesRemaining}m)</code>`;
-        const reason = acc.failReason ? `\n${isLast ? ' ' : '│'}  └ ⚠️ <i>${acc.failReason}</i>` : '';
-        return `${prefix} ${healthEmoji} <b>${acc.name}:</b> ${balStr} • ${statusLabel}${reason}`;
+        const reason = acc.failReason ? `\n${subPrefix}└ ⚠️ <i>${acc.failReason}</i>` : '';
+
+        // Free tier credit tracking
+        let creditLine = '';
+        if (acc.balance !== null) {
+          const creditUsed = FREE_TIER_CREDIT - acc.balance;
+          const creditRemaining = acc.balance;
+          const usedPct = Math.min(100, Math.max(0, (creditUsed / FREE_TIER_CREDIT) * 100));
+          const remainPct = 100 - usedPct;
+          const bar = getProgressBar(remainPct, 12);
+
+          totalCreditUsed += Math.max(0, creditUsed);
+          totalCreditRemaining += Math.max(0, creditRemaining);
+          accountsWithCredit++;
+
+          creditLine = `\n${subPrefix}├ 🎁 Free Tier: <code>$${creditRemaining.toFixed(2)}</code> / <code>$${FREE_TIER_CREDIT.toFixed(2)}</code> remaining` +
+                       `\n${subPrefix}├ 📊 ${bar} <code>${remainPct.toFixed(1)}%</code> left` +
+                       `\n${subPrefix}└ 🔥 Used: <code>$${Math.max(0, creditUsed).toFixed(2)}</code> (${usedPct.toFixed(1)}%)`;
+        }
+
+        return `${prefix} ${healthEmoji} <b>${acc.name}:</b> ${balStr} • ${statusLabel}${reason}${creditLine}`;
       }).join('\n');
+
+      // Summary section
+      const totalFreeCredit = accountsWithCredit * FREE_TIER_CREDIT;
+      const totalUsedPct = totalFreeCredit > 0 ? Math.min(100, (totalCreditUsed / totalFreeCredit) * 100) : 0;
+      const totalRemainPct = 100 - totalUsedPct;
+      const totalBar = getProgressBar(totalRemainPct, 20);
+
+      const creditSummary = accountsWithCredit > 0 ? `\n\n🎁 <b>Free Tier Credit Summary (${accountsWithCredit} accounts):</b>
+├ 💰 Total Credit: <code>$${totalFreeCredit.toFixed(2)}</code> (${accountsWithCredit} × $${FREE_TIER_CREDIT.toFixed(2)})
+├ ✅ Remaining: <code>$${totalCreditRemaining.toFixed(2)}</code>
+├ 🔥 Used: <code>$${totalCreditUsed.toFixed(2)}</code>
+├ 📊 ${totalBar} <code>${totalRemainPct.toFixed(1)}%</code>
+└ ${totalRemainPct > 50 ? '🟢' : totalRemainPct > 20 ? '🟡' : '🔴'} Status: <code>${totalRemainPct > 50 ? 'HEALTHY' : totalRemainPct > 20 ? 'RUNNING LOW' : 'CRITICAL'}</code>` : '';
 
       return `\
 💳 <b>Bright Data Account Pool</b>
@@ -862,12 +901,13 @@ ${statusIcon} <b>Status:</b> <code>${statusText}</code>  •  <b>Attempt:</b> <c
 
 👥 <b>Configured Accounts (${statusList.length}):</b>
 ${rows}
+${creditSummary}
 
 🛡️ <b>Health & Routing Engine:</b>
 ├ 🔄 Auto-Failover: <code>ACTIVE</code>
 └ ⏳ Cooldown: <code>15m Auto-Probe</code>
 
-💡 <i>Balances refresh automatically on every check.</i>`;
+💡 <i>Each free tier account gets $${FREE_TIER_CREDIT.toFixed(2)} credit.</i>`;
     } catch (err) {
       return `❌ Failed to query balances: ${err.message}`;
     }
@@ -885,7 +925,8 @@ ${rows}
         { text: '🗑️ Remove Account', callback_data: 'account_remove' }
       ],
       [
-        { text: '✏️ Edit Account', callback_data: 'account_edit' }
+        { text: '✏️ Edit Account', callback_data: 'account_edit' },
+        { text: '👑 Change Primary', callback_data: 'account_swap_primary' }
       ],
       [
         { text: '« Back to Menu', callback_data: 'main_menu' }
@@ -1099,6 +1140,34 @@ ${rows}
         }
 
         // ──── ACCOUNT MANAGEMENT ────
+
+        case 'account_swap_primary': {
+          const accounts = bdPool.getAccounts();
+          if (accounts.length <= 1) {
+            await this.answerCallback(callbackQuery.id, '❌ Need at least 2 accounts to swap!', true);
+            break;
+          }
+          const rows = accounts.map(acc => [{
+            text: acc.id === 1
+              ? `👑 #${acc.id} ${acc.name} (Current Primary)`
+              : `🔄 #${acc.id} ${acc.name}`,
+            callback_data: acc.id === 1 ? 'noop' : `account_swap_primary_${acc.id}`
+          }]);
+          rows.push([{ text: '« Back to Balances', callback_data: 'proxy_balances' }]);
+          await this.editMessage(chatId, msgId,
+            `\
+👑 <b>Change Primary Account</b>
+━━━━━━━━━━━━━━━━━━━━
+
+<i>Select which account to promote as new Primary (#1).</i>
+<i>The current Primary will swap to the selected account's slot.</i>
+
+⚠️ <b>Note:</b> All credentials (SBR, Proxy, API Token) will be swapped between the two accounts. Workers using scraping_browser mode will use the new Primary.`,
+            rows
+          );
+          await this.answerCallback(callbackQuery.id);
+          break;
+        }
 
         case 'account_add': {
           this.lastAccountData = {};
@@ -1786,6 +1855,55 @@ ${rows}
                 this.getBalancesKeyboard()
               );
             }
+            await this.answerCallback(callbackQuery.id);
+
+          } else if (data === 'noop') {
+            // Silent no-op for disabled buttons (e.g. current primary)
+            await this.answerCallback(callbackQuery.id, '👑 This is already the Primary account', false);
+
+          } else if (data.startsWith('account_swap_confirm_')) {
+            // ──── CONFIRM PRIMARY SWAP ────
+            const accId = parseInt(data.replace('account_swap_confirm_', ''), 10);
+            const result = bdPool.swapPrimary(accId);
+            await this.answerCallback(callbackQuery.id, result.message, true);
+            if (result.success) {
+              const balText = await this.getProxyBalancesText();
+              await this.editMessage(chatId, msgId, balText, this.getBalancesKeyboard());
+            }
+
+          } else if (data.startsWith('account_swap_primary_')) {
+            // ──── SELECT ACCOUNT TO PROMOTE ────
+            const accId = parseInt(data.replace('account_swap_primary_', ''), 10);
+            const accounts = bdPool.getAccounts();
+            const primary = accounts.find(a => a.id === 1);
+            const target = accounts.find(a => a.id === accId);
+            if (!target) {
+              await this.answerCallback(callbackQuery.id, '❌ Account not found!', true);
+              break;
+            }
+            await this.editMessage(chatId, msgId,
+              `\
+👑 <b>Confirm Primary Swap</b>
+━━━━━━━━━━━━━━━━━━━━
+
+🔄 <b>Swap Details:</b>
+├ <b>Current Primary (#1):</b> <code>${primary ? primary.name : 'Account 1'}</code>
+│  └ SBR: <code>${primary ? (primary.sbr.user || '').slice(0, 30) : 'N/A'}...</code>
+├ <b>New Primary (#1):</b> <code>${target.name}</code>
+│  └ SBR: <code>${(target.sbr.user || '').slice(0, 30)}...</code>
+└ <b>After Swap:</b>
+   ├ ${target.name} → <code>Primary (#1)</code> 👑
+   └ ${primary ? primary.name : 'Account 1'} → <code>Slot #${accId}</code>
+
+⚠️ <i>All credentials (SBR Browser, ISP Proxy, API Token) will be swapped.
+The .env file will be updated automatically.</i>`,
+              [
+                [
+                  { text: '✅ Confirm Swap', callback_data: `account_swap_confirm_${accId}` },
+                  { text: '❌ Cancel', callback_data: 'account_swap_primary' }
+                ]
+              ]
+            );
             await this.answerCallback(callbackQuery.id);
 
           } else {

@@ -594,12 +594,15 @@ async function checkAllAccountBalances() {
 
   for (const acc of accounts) {
     let bal = null;
+    let credit = null;
     if (acc.apiToken) {
       const data = await fetchBalance(acc.apiToken);
       if (data && typeof data.balance === 'number') {
         bal = data.balance;
+        credit = typeof data.credit === 'number' ? data.credit : null;
         const health = accountHealth.get(acc.id) || {};
         health.balance = bal;
+        health.credit = credit;
         accountHealth.set(acc.id, health);
 
         // If balance is 0 or negative, automatically mark failed
@@ -614,6 +617,7 @@ async function checkAllAccountBalances() {
       id: acc.id,
       name: acc.name,
       balance: bal,
+      credit: credit,
       isHealthy: currentHealth ? (currentHealth.isHealthy !== false) : true,
       failReason: currentHealth ? currentHealth.failReason : ''
     });
@@ -638,11 +642,91 @@ function getAccountHealthStatus() {
       name: acc.name,
       isHealthy: isAccountHealthy(acc),
       balance: health.balance !== undefined ? health.balance : null,
+      credit: health.credit !== undefined ? health.credit : null,
       consecutiveFails: health.consecutiveFails || 0,
       failReason: health.failReason || '',
       cooldownMinutesRemaining: cooldownRemaining
     };
   });
+}
+
+/**
+ * Swaps credentials between Account 1 (Primary) and another account.
+ * After swap, the target account becomes the new Primary (#1) and
+ * the old Primary moves to the target's slot.
+ * All env vars (SBR, Proxy, API Token, Name) are swapped in both
+ * process.env and .env file for persistence.
+ *
+ * @param {number} targetAccountId - The account ID to promote to Primary
+ * @returns {{ success: boolean, message: string }}
+ */
+function swapPrimary(targetAccountId) {
+  const id = Number(targetAccountId);
+  if (!id || id < 2) {
+    return { success: false, message: 'Invalid target account! Must be Account #2 or higher.' };
+  }
+
+  const accounts = getAccounts();
+  const primary = accounts.find(a => a.id === 1);
+  const target = accounts.find(a => a.id === id);
+
+  if (!primary) {
+    return { success: false, message: 'Primary account (#1) not found!' };
+  }
+  if (!target) {
+    return { success: false, message: `Account #${id} not found!` };
+  }
+
+  const suffix = `_${id}`;
+
+  // Read current values for both accounts
+  const swapPairs = [
+    // SBR credentials (Account 1 = no suffix, Account N = _N suffix)
+    ['BRD_BROWSER_USERNAME', `BRD_BROWSER_USERNAME${suffix}`],
+    ['BRD_BROWSER_PASSWORD', `BRD_BROWSER_PASSWORD${suffix}`],
+    // ISP Proxy credentials
+    ['BRIGHT_DATA_PROXY_USERNAME', `BRIGHT_DATA_PROXY_USERNAME${suffix}`],
+    ['BRIGHT_DATA_PROXY_PASSWORD', `BRIGHT_DATA_PROXY_PASSWORD${suffix}`],
+  ];
+
+  // API tokens and names use _1 and _N suffix format
+  const swapPairsKeyed = [
+    ['BRD_API_TOKEN_1', `BRD_API_TOKEN_${id}`],
+    ['BRD_ACCOUNT_NAME_1', `BRD_ACCOUNT_NAME_${id}`],
+  ];
+
+  // Perform the swap for SBR/Proxy vars
+  for (const [key1, keyN] of swapPairs) {
+    const val1 = process.env[key1] || '';
+    const valN = process.env[keyN] || '';
+    if (val1 || valN) {
+      setEnvVar(key1, valN);
+      setEnvVar(keyN, val1);
+    }
+  }
+
+  // Perform the swap for API token and name vars
+  for (const [key1, keyN] of swapPairsKeyed) {
+    const val1 = process.env[key1] || '';
+    const valN = process.env[keyN] || '';
+    if (val1 || valN) {
+      setEnvVar(key1, valN);
+      setEnvVar(keyN, val1);
+    }
+  }
+
+  // Clear health data for both accounts (fresh start after swap)
+  accountHealth.delete(1);
+  accountHealth.delete(id);
+
+  const oldPrimaryName = primary.name;
+  const newPrimaryName = target.name;
+
+  console.log(`[bdPool] 🔄 PRIMARY SWAP: ${newPrimaryName} (#${id}) → Primary (#1) | ${oldPrimaryName} → #${id}`);
+  return {
+    success: true,
+    message: `Primary swapped! ${newPrimaryName} is now Primary (#1), ${oldPrimaryName} moved to #${id}.`
+  };
 }
 
 /**
@@ -669,5 +753,6 @@ module.exports = {
   addAccount,
   removeAccount,
   editAccount,
+  swapPrimary,
   isProxyCountrySupported
 };
