@@ -85,6 +85,25 @@ function isOuoDomain(url) {
   }
 }
 
+const AD_REDIRECT_DOMAINS = [
+  'excavatenearbywand.com', 'cuplikenominee.com', 'walnutneckvariability.com',
+  'coosync.com', 'adskeeper.com', 'adscholars.com', 'pubadx.one', 'adsco.re',
+  'doubleclick.net', 'googlesyndication.com', 'google-analytics.com',
+  'popcash.net', 'propellerads.com', 'exoclick.com', 'adsterra.com',
+  'hilltopads.net', 'hilltopads.com', 'yandex.ru', 'criteo.com',
+  'histats.com', 'onclickalgo.com', 'trafficjunky.com', 'clickadu.com',
+  'monetag.com', 'adcash.com', 'popads.net', 'lasedtyponym.cyou',
+  'bulkagelycium.cfd', 'kbos.net'
+];
+
+function isAdRedirectUrl(url) {
+  if (!url || typeof url !== 'string') return true;
+  const lower = url.toLowerCase();
+  if (AD_REDIRECT_DOMAINS.some(d => lower.includes(d))) return true;
+  if (lower.includes('check.html') || lower.includes('/sn/pr/') || lower.includes('/sn/ps/') || lower.includes('/sn/c?')) return true;
+  return false;
+}
+
 /**
  * Validates that a destination URL is a real external HTTP(S) URL
  */
@@ -101,6 +120,8 @@ function isValidExternalUrl(url) {
       trimmed.includes('cf-browser-verification')) {
     return false;
   }
+  // Reject ad networks and popunder redirects
+  if (isAdRedirectUrl(trimmed)) return false;
   return true;
 }
 
@@ -584,12 +605,14 @@ async function expandOuo(shortlinkUrl, options = {}) {
         const headers = response.headers();
         const locationHeader = headers['location'];
 
-        // 1. Capture 3xx redirect Location header (e.g. 302 from /xreallcygo/<token> -> destination)
+        // 1. Capture 3xx redirect Location header (MUST originate from ouo.io form submission)
         if (status >= 300 && status < 400 && locationHeader) {
-          if (isValidExternalUrl(locationHeader)) {
-            if (!capturedDestUrl) {
+          const reqUrl = (response.url() || '').toLowerCase();
+          if ((reqUrl.includes('ouo.io') || reqUrl.includes('ouo.press')) &&
+              (reqUrl.includes('xreallcy') || reqUrl.includes('/go/'))) {
+            if (isValidExternalUrl(locationHeader)) {
               capturedDestUrl = locationHeader;
-              log(`[Step 3] Captured destination URL via redirect Location header (HTTP ${status}): ${locationHeader}`);
+              log(`[Step 3] Captured genuine destination URL via ouo server redirect (HTTP ${status}): ${locationHeader}`);
             }
           }
         }
@@ -615,12 +638,13 @@ async function expandOuo(shortlinkUrl, options = {}) {
     });
 
     await page.evaluate(() => {
-      const btn = document.querySelector('#btn-main, button[type=submit], input[type=submit]');
-      const form = document.querySelector('#form-go, #form-captcha');
-      if (btn) {
-        btn.click();
-      } else if (form) {
-        form.submit();
+      const form = document.querySelector('#form-go') || document.querySelector('#form-captcha') || document.querySelector('form');
+      if (form) {
+        // Direct prototype submit bypasses hijacked ad onclick event listeners on buttons
+        HTMLFormElement.prototype.submit.call(form);
+      } else {
+        const btn = document.querySelector('#btn-main, button[type=submit], input[type=submit]');
+        if (btn) btn.click();
       }
     });
 
