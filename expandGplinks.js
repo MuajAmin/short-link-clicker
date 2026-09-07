@@ -1796,6 +1796,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
   } finally {
     try {
       proxyDetails.dataUsedKb = Math.round(bytesTransferred / 1024);
+      proxyDetails.bandwidthKB = proxyDetails.dataUsedKb;
       proxyDetails.blockedCount = blockedRequestsCount + mockedRequestsCount;
       proxyDetails.mockedCount = mockedRequestsCount;
       log(`Bandwidth report: ~${proxyDetails.dataUsedKb} KB consumed (${proxyDetails.blockedCount} requests neutralized: ${blockedRequestsCount} blocked, ${mockedRequestsCount} smart-mocked)`);

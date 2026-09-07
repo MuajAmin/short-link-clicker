@@ -2733,6 +2733,8 @@ The .env file will be updated automatically.</i>`,
     const slotTag = slotId ? ` <i>[Slot #${slotId}]</i>` : '';
     const modeInfo = getExecutionModeDisplay(data, proxyInfo);
     const accountLine = modeInfo.account ? `\n├ 👤 Account: <b>${modeInfo.account}</b>` : '';
+    const bwKb = proxyInfo.bandwidthKB ?? proxyInfo.dataUsedKb;
+    const bwLine = (bwKb !== undefined && bwKb !== null) ? `\n├ 📦 Bandwidth: <code>${bwKb} KB</code>` : '';
 
     this.sendMessageWithKeyboard(
 `✅ <b>Click #${attempt} Succeeded</b>${slotTag}
@@ -2745,7 +2747,7 @@ The .env file will be updated automatically.</i>`,
 ├ 🌍 Geo: ${countryDisplay}
 ├ ⚙️ Mode: <b>${modeInfo.modeText}</b>${accountLine}
 ├ 🌐 Exit IP: <code>${ip}</code>
-├ ⏱️ Duration: <code>${durationSec}s</code>
+├ ⏱️ Duration: <code>${durationSec}s</code>${bwLine}
 ├ 🔄 Cycle: <code>#${cycle}</code> [${linkIndex}/${totalLinks}]
 ├ 📈 Total Rate: <b>${s ? s.successes : 0}/${s ? s.totalAttempts : 0}</b> (<code>${rate}%</code>)
 └ ⏳ Next Delay: <code>${nextDelaySec}s</code>`,
@@ -2774,6 +2776,8 @@ The .env file will be updated automatically.</i>`,
     const slotTag = slotId ? ` <i>[Slot #${slotId}]</i>` : '';
     const modeInfo = getExecutionModeDisplay(data, proxyInfo);
     const accountLine = modeInfo.account ? `\n├ 👤 Account: <b>${modeInfo.account}</b>` : '';
+    const bwKb = proxyInfo.bandwidthKB ?? proxyInfo.dataUsedKb;
+    const bwLine = (bwKb !== undefined && bwKb !== null) ? `\n├ 📦 Bandwidth: <code>${bwKb} KB</code>` : '';
 
     this.sendMessageWithKeyboard(
 `❌ <b>Click #${attempt} Failed</b>${slotTag}
@@ -2785,7 +2789,7 @@ The .env file will be updated automatically.</i>`,
 📊 <b>Session Details:</b>
 ├ 🌍 Geo: ${countryDisplay}
 ├ ⚙️ Mode: <b>${modeInfo.modeText}</b>${accountLine}
-├ ⏱️ Duration: <code>${durationSec}s</code>
+├ ⏱️ Duration: <code>${durationSec}s</code>${bwLine}
 ├ 🔄 Cycle: <code>#${cycle}</code> [${linkIndex}/${totalLinks}]
 ├ 📈 Total Rate: <b>${rate}%</b>
 ├ 🧹 Recovery: <code>Active</code>
