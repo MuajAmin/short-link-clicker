@@ -1330,19 +1330,31 @@ ${rows}
         case 'set_concurrency':
           this.awaitingInput = { type: 'set_concurrency' };
           await this.editMessage(chatId, msgId,
-            `🔀 <b>Set Concurrency (Parallel Slots)</b>\n\n` +
+            `🔀 <b>Set Concurrency (Parallel Slots)</b>\n` +
+            `━━━━━━━━━━━━━━━━━━━━\n\n` +
             `Current: <b>${process.env.CONCURRENCY || '2'} parallel slots</b>\n\n` +
-            `<i>Choose quick slots below or send a number (1-5):</i>\n\n` +
+            `<i>Select a quick slot profile below, or send any number (1–20):</i>\n\n` +
+            `💡 <b>Recommended Capacity:</b>\n` +
+            `• ☁️ Cloud API: 10 – 20 slots\n` +
+            `• ⚡ Dual Hybrid: 6 – 12 slots\n` +
+            `• 🖥️ Local Proxy: 5 – 8 slots\n\n` +
             `⚠️ <i>Restart worker after changing to apply new slot count.</i>`,
             [
               [
                 { text: '1️⃣ 1 Slot', callback_data: 'concurrency_1' },
                 { text: '2️⃣ 2 Slots', callback_data: 'concurrency_2' },
-                { text: '3️⃣ 3 Slots', callback_data: 'concurrency_3' }
+                { text: '3️⃣ 3 Slots', callback_data: 'concurrency_3' },
+                { text: '5️⃣ 5 Slots', callback_data: 'concurrency_5' }
               ],
               [
-                { text: '4️⃣ 4 Slots', callback_data: 'concurrency_4' },
-                { text: '5️⃣ 5 Slots', callback_data: 'concurrency_5' }
+                { text: '6️⃣ 6 Slots', callback_data: 'concurrency_6' },
+                { text: '8️⃣ 8 Slots', callback_data: 'concurrency_8' },
+                { text: '🔟 10 Slots', callback_data: 'concurrency_10' },
+                { text: '1️⃣2️⃣ 12 Slots', callback_data: 'concurrency_12' }
+              ],
+              [
+                { text: '1️⃣5️⃣ 15 Slots', callback_data: 'concurrency_15' },
+                { text: '2️⃣0️⃣ 20 Slots', callback_data: 'concurrency_20' }
               ],
               [
                 { text: '« Back to Settings', callback_data: 'settings' }
@@ -1356,7 +1368,13 @@ ${rows}
         case 'concurrency_2':
         case 'concurrency_3':
         case 'concurrency_4':
-        case 'concurrency_5': {
+        case 'concurrency_5':
+        case 'concurrency_6':
+        case 'concurrency_8':
+        case 'concurrency_10':
+        case 'concurrency_12':
+        case 'concurrency_15':
+        case 'concurrency_20': {
           const val = data.replace('concurrency_', '');
           this.updateEnvVar('CONCURRENCY', val);
           process.env.CONCURRENCY = val;
@@ -2003,9 +2021,9 @@ ${rows}
 
       case 'set_concurrency': {
         const val = parseInt(text, 10);
-        if (isNaN(val) || val < 1 || val > 5) {
+        if (isNaN(val) || val < 1 || val > 20) {
           await this.sendMessageWithKeyboard(
-            '❌ Invalid value! Must be 1-5.',
+            '❌ Invalid value! Must be between 1 and 20.',
             [[{ text: '⚙️ Back to Settings', callback_data: 'settings' }]]
           );
           return;

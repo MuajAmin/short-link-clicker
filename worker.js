@@ -80,8 +80,8 @@ const EARNINGS_LOG = path.join(__dirname, 'earnings.log');
 const MIN_DELAY_SEC = parseInt(process.env.MIN_DELAY || '60', 10);
 const MAX_DELAY_SEC = parseInt(process.env.MAX_DELAY || '180', 10);
 
-// Parallel concurrency setting (default: 2, range: 1-5)
-const CONCURRENCY = Math.max(1, Math.min(5, parseInt(process.env.CONCURRENCY || '2', 10)));
+// Parallel concurrency setting (default: 2, range: 1-20)
+const CONCURRENCY = Math.max(1, Math.min(20, parseInt(process.env.CONCURRENCY || '2', 10)));
 
 // Intervals for summaries and cleanup
 const STATS_INTERVAL = 10;   // Print stats every 10 clicks
