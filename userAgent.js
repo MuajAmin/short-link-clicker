@@ -181,7 +181,9 @@ function getRandomChromeUA() {
     deviceMemory,
     screen: res.screen,
     viewport,
-    webgl
+    webgl,
+    canvasNoiseSeed: Math.floor(Math.random() * 1000000) + 1,
+    audioNoiseSeed: Math.floor(Math.random() * 1000000) + 1
   };
 }
 
@@ -655,6 +657,107 @@ async function applyBrowserStealth(page, uaConfig = null, cdpSession = null) {
                 .join('\r\n');
             }, 'getAllResponseHeaders');
           }
+
+          // ── 11. Deep Canvas Micro-Noise Injection (Anti-Canvas Fingerprinting) ──
+          try {
+            const canvasSeed = cfg.canvasNoiseSeed || 12345;
+            const noiseShift = (canvasSeed % 2 === 0) ? 1 : -1;
+
+            if (window.CanvasRenderingContext2D && window.CanvasRenderingContext2D.prototype) {
+              const origGetImageData = window.CanvasRenderingContext2D.prototype.getImageData;
+              window.CanvasRenderingContext2D.prototype.getImageData = makeNative(function getImageData(sx, sy, sw, sh) {
+                const imgData = origGetImageData.apply(this, arguments);
+                if (imgData && imgData.data && imgData.data.length >= 4) {
+                  // Apply subtle, non-destructive 1-bit shift to lowest order color channel
+                  imgData.data[0] = Math.max(0, Math.min(255, imgData.data[0] + noiseShift));
+                  if (imgData.data.length >= 8) {
+                    imgData.data[4] = Math.max(0, Math.min(255, imgData.data[4] - noiseShift));
+                  }
+                }
+                return imgData;
+              }, 'getImageData');
+            }
+
+            if (window.HTMLCanvasElement && window.HTMLCanvasElement.prototype) {
+              const origToDataURL = window.HTMLCanvasElement.prototype.toDataURL;
+              window.HTMLCanvasElement.prototype.toDataURL = makeNative(function toDataURL() {
+                try {
+                  const ctx = this.getContext('2d');
+                  if (ctx && this.width > 0 && this.height > 0) {
+                    const sample = ctx.getImageData(0, 0, 1, 1);
+                    sample.data[0] = Math.max(0, Math.min(255, sample.data[0] + noiseShift));
+                    ctx.putImageData(sample, 0, 0);
+                  }
+                } catch (_) {}
+                return origToDataURL.apply(this, arguments);
+              }, 'toDataURL');
+
+              const origToBlob = window.HTMLCanvasElement.prototype.toBlob;
+              window.HTMLCanvasElement.prototype.toBlob = makeNative(function toBlob(cb) {
+                try {
+                  const ctx = this.getContext('2d');
+                  if (ctx && this.width > 0 && this.height > 0) {
+                    const sample = ctx.getImageData(0, 0, 1, 1);
+                    sample.data[0] = Math.max(0, Math.min(255, sample.data[0] + noiseShift));
+                    ctx.putImageData(sample, 0, 0);
+                  }
+                } catch (_) {}
+                return origToBlob.apply(this, arguments);
+              }, 'toBlob');
+            }
+          } catch (_) {}
+
+          // ── 12. AudioContext & Oscillator Micro-Noise (Anti-Audio Fingerprinting) ──
+          try {
+            const audioSeed = cfg.audioNoiseSeed || 67890;
+            const audioFloatNoise = ((audioSeed % 10) + 1) * 1e-7;
+
+            if (window.AudioBuffer && window.AudioBuffer.prototype) {
+              const origGetChannelData = window.AudioBuffer.prototype.getChannelData;
+              window.AudioBuffer.prototype.getChannelData = makeNative(function getChannelData(channel) {
+                const channelData = origGetChannelData.apply(this, arguments);
+                if (channelData && channelData.length > 0) {
+                  channelData[0] += audioFloatNoise;
+                  if (channelData.length > 8) {
+                    channelData[8] -= audioFloatNoise;
+                  }
+                }
+                return channelData;
+              }, 'getChannelData');
+            }
+
+            if (window.AnalyserNode && window.AnalyserNode.prototype) {
+              const origGetFloatFreq = window.AnalyserNode.prototype.getFloatFrequencyData;
+              window.AnalyserNode.prototype.getFloatFrequencyData = makeNative(function getFloatFrequencyData(arr) {
+                origGetFloatFreq.apply(this, arguments);
+                if (arr && arr.length > 0) {
+                  arr[0] += ((audioSeed % 5) + 1) * 1e-4;
+                }
+              }, 'getFloatFrequencyData');
+            }
+          } catch (_) {}
+
+          // ── 13. NetworkInformation API Emulation (navigator.connection) ──
+          try {
+            const navProto = (window.Navigator && window.Navigator.prototype) || navigator;
+            if (!('connection' in navProto) && !('connection' in navigator)) {
+              const connectionObj = {
+                downlink: 10,
+                effectiveType: '4g',
+                rtt: 50,
+                saveData: false,
+                onchange: null,
+                addEventListener: makeNative(function addEventListener() {}, 'addEventListener'),
+                removeEventListener: makeNative(function removeEventListener() {}, 'removeEventListener'),
+                dispatchEvent: makeNative(function dispatchEvent() { return true; }, 'dispatchEvent')
+              };
+              Object.defineProperty(navProto, 'connection', {
+                get: makeNative(function connection() { return connectionObj; }, 'get connection'),
+                configurable: true,
+                enumerable: true
+              });
+            }
+          } catch (_) {}
         } catch (_) {}
       }, config);
     } catch (_) {}

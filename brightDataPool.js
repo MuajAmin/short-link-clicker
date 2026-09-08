@@ -871,8 +871,8 @@ function validateProxy(proxy, timeoutMs = 5000) {
             const asnum = parsed.asn ? parsed.asn.asnum : null;
             const orgName = parsed.asn ? (parsed.asn.org_name || '') : '';
             const ip = parsed.ip || '';
-            const isFlaggedSubnet = ip.startsWith('178.171.') || ip.startsWith('31.204.') || ip.startsWith('158.46.') || ip.startsWith('89.184.');
-            const FLAGGED_ORGS_REGEX = /ws telecom|e-light|m247|leaseweb|ovh|digitalocean|linode|hetzner|vultr|choopa|datacamp|contabo|hostinger|upcloud|cogent/i;
+            const isFlaggedSubnet = ip.startsWith('178.171.') || ip.startsWith('31.204.') || ip.startsWith('158.46.') || ip.startsWith('89.184.') || ip.startsWith('176.100.') || ip.startsWith('91.108.');
+            const FLAGGED_ORGS_REGEX = /ws telecom|e-light|m247|leaseweb|ovh|digitalocean|linode|hetzner|vultr|choopa|datacamp|contabo|hostinger|upcloud|cogent|colocrossing|fdcservers|quadranet|frantech|psychz|hivelocity/i;
             const FLAGGED_ASNS = new Set([209372, 213541, 9009, 16276, 14061, 20473, 60068, 24940, 63949, 51167, 202053]);
             const isFlaggedAsn = isFlaggedSubnet || FLAGGED_ASNS.has(asnum) || FLAGGED_ORGS_REGEX.test(orgName);
             parsed.isFlaggedAsn = isFlaggedAsn;
@@ -908,13 +908,14 @@ function validateProxy(proxy, timeoutMs = 5000) {
  * @param {string} [targetCountry=null]
  * @param {number|string} [slotId=null]
  * @param {number[]} [excludeAccountIds=[]]
- * @param {number} [maxAttempts=3]
+ * @param {number} [maxAttempts=5]
  * @param {number} [timeoutMs=4500]
  * @param {boolean} [preferCleanAsn=false]
  * @returns {Promise<object|null>} Validated proxy config or null
  */
-async function getValidatedProxyConfig(targetCountry = null, slotId = null, excludeAccountIds = [], maxAttempts = 3, timeoutMs = 4500, preferCleanAsn = false) {
+async function getValidatedProxyConfig(targetCountry = null, slotId = null, excludeAccountIds = [], maxAttempts = 5, timeoutMs = 4500, preferCleanAsn = false) {
   const currentExcludes = [...(Array.isArray(excludeAccountIds) ? excludeAccountIds : [excludeAccountIds])];
+  const flaggedAccountCounts = new Map();
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const config = getProxyConfig(targetCountry, slotId, currentExcludes);
@@ -940,10 +941,26 @@ async function getValidatedProxyConfig(targetCountry = null, slotId = null, excl
 
     const testResult = await validateProxy(config.proxy, timeoutMs);
     if (testResult.alive) {
-      // If preferCleanAsn is true and IP is on known blocked proxy ASN, retry with fresh session if attempts remain
-      if (preferCleanAsn && testResult.isFlaggedAsn && attempt < maxAttempts) {
+      // If preferCleanAsn is true and IP is on known blocked proxy ASN
+      if (preferCleanAsn && testResult.isFlaggedAsn) {
         console.log(`[bdPool] 🔄 Proxy IP ${testResult.data?.ip} belongs to flagged proxy ASN (${testResult.data?.asn?.org_name || 'WS Telecom'}). Retrying for clean residential/ISP IP (attempt ${attempt}/${maxAttempts})...`);
-        continue;
+
+        // If this account returned a flagged ASN twice consecutively, exclude it to force rotating to another account
+        if (config.accountId) {
+          const count = (flaggedAccountCounts.get(config.accountId) || 0) + 1;
+          flaggedAccountCounts.set(config.accountId, count);
+          if (count >= 2) {
+            console.log(`[bdPool] ⚠️ Account #${config.accountId} (${config.accountName}) repeatedly assigned flagged proxy IPs. Rotating to next available account...`);
+            currentExcludes.push(config.accountId);
+          }
+        }
+
+        if (attempt < maxAttempts) {
+          continue;
+        } else {
+          console.warn(`[bdPool] ⚠️ Exhausted ${maxAttempts} attempts seeking clean residential IP without flagged ASN. Aborting flagged proxy.`);
+          return null;
+        }
       }
 
       proxyValidationCache.set(cacheKey, {

@@ -5,7 +5,7 @@
  * with authentic navigation history before visiting target shortlinks.
  */
 
-'use strict';
+const { humanMouseMove } = require('./humanInput');
 
 const SEARCH_QUERIES = [
   'how to speed up internet connection',
@@ -111,12 +111,10 @@ async function warmBrowserSession(page, options = {}) {
         log(`🔥 [Warming] Non-fatal navigation notice on ${target.name}: ${err.message}`);
       });
 
-      // Human-like mouse movement
-      if (page.mouse && typeof page.mouse.move === 'function') {
-        const randX = Math.floor(Math.random() * 500 + 100);
-        const randY = Math.floor(Math.random() * 400 + 100);
-        await page.mouse.move(randX, randY, { steps: 5 }).catch(() => {});
-      }
+      // Human-like mouse movement using Bezier curves and physics
+      const randX = Math.floor(Math.random() * 500 + 100);
+      const randY = Math.floor(Math.random() * 400 + 100);
+      await humanMouseMove(page, randX, randY).catch(() => {});
 
       // Human-like smooth scrolling
       await page.evaluate(() => {

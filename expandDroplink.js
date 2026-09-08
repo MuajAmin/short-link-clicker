@@ -25,7 +25,7 @@ const { HttpsProxyAgent } = require('https-proxy-agent');
 const { getRandomChromeUA } = require('./userAgent');
 const { getHttpGeoHeaders } = require('./geoSpoof');
 const { getRandomOrganicReferrer, ReferrerSession } = require('./referrer');
-const { getRandomTlsProfile, applyTlsFingerprint } = require('./tlsFingerprint');
+const { getRandomTlsProfile, applyTlsFingerprint, orderChromeHeaders } = require('./tlsFingerprint');
 
 const PROXIES_FILE = path.join(__dirname, 'proxies.txt');
 
@@ -221,13 +221,15 @@ function makeRequest(targetUrl, options = {}, proxyAgent = null, tracker = { byt
       tracker.bytes += bodyLen;
     }
 
+    const orderedHeaders = orderChromeHeaders(reqHeaders);
+
     const reqOptions = {
       protocol: parsed.protocol,
       hostname: parsed.hostname,
       port: parsed.port || (isHttps ? 443 : 80),
       path: parsed.pathname + parsed.search,
       method: options.method || 'GET',
-      headers: reqHeaders,
+      headers: orderedHeaders,
       agent: proxyAgent || undefined,
       timeout: options.timeout || 20000
     };
@@ -372,10 +374,15 @@ async function expandDroplink(shortlinkUrl, options = {}) {
   const excludeAccountIds = options.excludeAccountIds || [];
   let proxyConfig = options.proxy;
   if (!proxyConfig) {
+    // Attempt 1: Validate with requested country
     proxyConfig = await bdPool.getValidatedProxyConfig(options.country || null, slotId, excludeAccountIds, 5, 5000, true);
+    // Attempt 2: If requested country yielded only flagged ASNs, try any Tier-1 residential pool
     if (!proxyConfig) {
-      log(`[Droplink] ⚠️ Pre-flight validation failed for all candidates; falling back to standard selection.`);
-      proxyConfig = getProxy(options.country || null, slotId, excludeAccountIds);
+      log(`[Droplink] ⚠️ Country '${options.country || 'ANY'}' had only flagged ASNs. Retrying pre-flight across all Tier-1 pools...`);
+      proxyConfig = await bdPool.getValidatedProxyConfig(null, slotId, excludeAccountIds, 5, 5000, true);
+    }
+    if (!proxyConfig) {
+      throw new Error(`[Droplink] All candidate proxy IPs belong to flagged proxy/hosting ASNs (WS Telecom). Aborting click before AdLinkFly rejects credit.`);
     } else {
       log(`[Droplink] ⚡ Pre-flight proxy check PASSED in ${proxyConfig.preflight?.latencyMs || 0}ms [${proxyConfig.accountName}]`);
     }

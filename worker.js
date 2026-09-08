@@ -825,7 +825,8 @@ async function runSlot(slotId) {
             firstErr.message.includes('rejected earning credit') ||
             firstErr.message.includes('without Earn') ||
             firstErr.message.includes('because proxy') ||
-            firstErr.message.includes('not unique')
+            firstErr.message.includes('not unique') ||
+            firstErr.message.includes('flagged proxy/hosting ASNs')
           );
           if (isRetryable && isRunning && !isPaused) {
             // If Turnstile, ouo, proxy flagged, or connection failed on this account/IP, avoid retrying with the same account
@@ -837,7 +838,8 @@ async function runSlot(slotId) {
                 firstErr.message.includes('rejected earning credit') ||
                 firstErr.message.includes('without Earn') ||
                 firstErr.message.includes('because proxy') ||
-                firstErr.message.includes('not unique')) {
+                firstErr.message.includes('not unique') ||
+                firstErr.message.includes('flagged proxy/hosting ASNs')) {
               let badAccountId = expandContext.proxyDetails ? expandContext.proxyDetails.accountId : null;
               if (!badAccountId) {
                 const accMatch = firstErr.message.match(/Account #(\d+)/i);

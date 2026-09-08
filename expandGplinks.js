@@ -18,6 +18,7 @@ const { applyBrowserGeoSpoof } = require('./geoSpoof');
 const { applyBrowserStealth, getRandomChromeUA } = require('./userAgent');
 const { getRandomOrganicReferrer } = require('./referrer');
 const { warmBrowserSession } = require('./browserWarming');
+const { humanClick, humanMouseMove } = require('./humanInput');
 
 const PROXIES_FILE = path.join(__dirname, 'proxies.txt');
 
@@ -1364,7 +1365,6 @@ async function expandGplinks(shortlinkUrl, options = {}) {
               if (btn) btn.scrollIntoView({ behavior: 'instant', block: 'center' });
             }).catch(() => {});
             await new Promise(r => setTimeout(r, 300));
-            try {
               const verifySelector = await page.evaluate(() => {
                 const selectors = ['.gpf-btn--verify', '.gpf-verify', 'button[class*="verify"]', 'a[class*="verify"]', '[data-action="verify"]'];
                 for (const s of selectors) {
@@ -1372,7 +1372,10 @@ async function expandGplinks(shortlinkUrl, options = {}) {
                 }
                 return '.gpf-btn--verify';
               }).catch(() => '.gpf-btn--verify');
-              await page.click(verifySelector);
+              const clicked = await humanClick(page, verifySelector);
+              if (!clicked) {
+                await page.click(verifySelector).catch(() => {});
+              }
             } catch (_) {
               // Fallback: evaluate-based click
               await page.evaluate(() => {
@@ -1418,7 +1421,8 @@ async function expandGplinks(shortlinkUrl, options = {}) {
                   if (document.querySelector('.gpf-continue-wrap a')) return '.gpf-continue-wrap a';
                   return '[class*="continue-wrap"] a';
                 }).catch(() => '.gpf-continue-wrap a');
-                await page.click(wrapSelector);
+                const clicked = await humanClick(page, wrapSelector);
+                if (!clicked) await page.click(wrapSelector).catch(() => {});
               } else {
                 const contSelector = await page.evaluate(() => {
                   const selectors = ['.gpf-btn--continue', '.gpf-continue', 'button[class*="continue"]', 'a[class*="continue"]', '[data-action="continue"]'];
@@ -1427,7 +1431,8 @@ async function expandGplinks(shortlinkUrl, options = {}) {
                   }
                   return '.gpf-btn--continue';
                 }).catch(() => '.gpf-btn--continue');
-                await page.click(contSelector);
+                const clicked = await humanClick(page, contSelector);
+                if (!clicked) await page.click(contSelector).catch(() => {});
               }
             } catch (_) {
               // Fallback: evaluate-based click
@@ -1927,11 +1932,14 @@ async function expandGplinks(shortlinkUrl, options = {}) {
               }).catch(() => null);
 
               if (turnstileBox) {
-                // CDP-level mouse click on the Turnstile checkbox (approx 35px from left edge)
+                // CDP-level mouse click on the Turnstile checkbox via human trajectory
                 const clickX = turnstileBox.x - (turnstileBox.w / 2) + Math.min(35, turnstileBox.w * 0.15);
                 const clickY = turnstileBox.y;
                 log(`Clicking Turnstile checkbox at (${clickX.toFixed(0)}, ${clickY.toFixed(0)}) [${turnstileBox.sel}] size: ${turnstileBox.w.toFixed(0)}x${turnstileBox.h.toFixed(0)}`);
-                await page.mouse.click(clickX, clickY).catch(() => {});
+                await humanMouseMove(page, clickX, clickY).catch(() => {});
+                await page.mouse.down().catch(() => {});
+                await new Promise(r => setTimeout(r, Math.floor(Math.random() * 60) + 70));
+                await page.mouse.up().catch(() => {});
                 await new Promise(r => setTimeout(r, 500));
               }
             } catch (_) {}
@@ -1993,7 +2001,8 @@ async function expandGplinks(shortlinkUrl, options = {}) {
 
         // When Turnstile is solved (tokenLen > 50) and button is enabled (btnDisabled === false)
         if (info.tokenLen > 50 && info.btnDisabled === false) {
-          log('Turnstile solved and Get Link button enabled! Submitting...');
+          log('Turnstile solved and Get Link button enabled! Submitting with human click...');
+          await humanClick(page, 'a.get-link, #captchaButton').catch(() => {});
           await page.evaluate(() => {
             const btn = document.querySelector('a.get-link, #captchaButton');
             if (btn) btn.click();

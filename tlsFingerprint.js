@@ -158,12 +158,75 @@ function applyTlsFingerprint(reqOptions, profile = null) {
   reqOptions.minVersion = tls.minVersion || 'TLSv1.2';
   reqOptions.maxVersion = tls.maxVersion || 'TLSv1.3';
   reqOptions.honorCipherOrder = true;
+  reqOptions.ALPNProtocols = ['http/1.1'];
 
   return reqOptions;
 }
 
+/**
+ * Ordered list of canonical Chrome HTTP headers
+ * Prevents HTTP header permutation fingerprinting on WAFs
+ */
+const CANONICAL_CHROME_HEADER_ORDER = [
+  'Host',
+  'Connection',
+  'Content-Length',
+  'Cache-Control',
+  'sec-ch-ua',
+  'sec-ch-ua-mobile',
+  'sec-ch-ua-platform',
+  'Upgrade-Insecure-Requests',
+  'User-Agent',
+  'Accept',
+  'Sec-Fetch-Site',
+  'Sec-Fetch-Mode',
+  'Sec-Fetch-User',
+  'Sec-Fetch-Dest',
+  'Referer',
+  'Accept-Encoding',
+  'Accept-Language',
+  'Cookie',
+  'Content-Type'
+];
+
+/**
+ * Reorder HTTP request headers to strictly match real Chrome network stack serialization
+ * @param {object} headers Unordered HTTP headers
+ * @returns {object} Correctly ordered HTTP headers
+ */
+function orderChromeHeaders(headers) {
+  if (!headers || typeof headers !== 'object') return {};
+
+  const ordered = {};
+  const lowerMap = {};
+
+  // Build case-insensitive lookup
+  for (const [key, val] of Object.entries(headers)) {
+    lowerMap[key.toLowerCase()] = { origKey: key, value: val };
+  }
+
+  // 1. Insert known headers in canonical Chrome order
+  for (const canonical of CANONICAL_CHROME_HEADER_ORDER) {
+    const lower = canonical.toLowerCase();
+    if (lowerMap[lower] !== undefined) {
+      ordered[canonical] = lowerMap[lower].value;
+      delete lowerMap[lower];
+    }
+  }
+
+  // 2. Append any remaining headers in original casing
+  for (const item of Object.values(lowerMap)) {
+    ordered[item.origKey] = item.value;
+  }
+
+  return ordered;
+}
+
 module.exports = {
   CHROME_TLS_PROFILES,
+  CANONICAL_CHROME_HEADER_ORDER,
   getRandomTlsProfile,
-  applyTlsFingerprint
+  applyTlsFingerprint,
+  orderChromeHeaders
 };
+

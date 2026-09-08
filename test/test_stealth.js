@@ -14,7 +14,8 @@ const assert = require('assert');
 const { getGeoData, getHttpGeoHeaders, applyBrowserGeoSpoof, DEFAULT_GEO } = require('../geoSpoof');
 const { getRandomChromeUA, applyBrowserStealth, CHROME_VERSIONS, SCREEN_RESOLUTIONS, getRandomScreenResolution } = require('../userAgent');
 const { getRandomOrganicReferrer, ReferrerSession } = require('../referrer');
-const { getRandomTlsProfile, applyTlsFingerprint, CHROME_TLS_PROFILES } = require('../tlsFingerprint');
+const { getRandomTlsProfile, applyTlsFingerprint, orderChromeHeaders, CANONICAL_CHROME_HEADER_ORDER, CHROME_TLS_PROFILES } = require('../tlsFingerprint');
+const { generateBezierPath, cubicBezier, easeInOutCubic } = require('../humanInput');
 const { validateProxy, getValidatedProxyConfig, proxyValidationCache, markAccountFailed } = require('../brightDataPool');
 const { warmBrowserSession, WARM_TARGETS, SEARCH_QUERIES } = require('../browserWarming');
 const { BandwidthController } = require('../bandwidthController');
@@ -785,6 +786,121 @@ async function runAll() {
     assert.ok(!candidateTargets.some(t => t.name === 'Reddit Tech'), 'Should exclude Reddit in low bandwidth mode');
     assert.ok(candidateTargets.some(t => t.name === 'Google Search'), 'Should retain Google Search');
     assert.ok(candidateTargets.some(t => t.name === 'Wikipedia Article'), 'Should retain Wikipedia');
+  });
+
+  console.log('\n--- 12. Testing Human Input Physics (Bezier Curves & Jitter) ---');
+
+  test('easeInOutCubic calculates monotonic S-curve acceleration', () => {
+    assert.strictEqual(easeInOutCubic(0), 0);
+    assert.strictEqual(easeInOutCubic(1), 1);
+    assert.strictEqual(easeInOutCubic(0.5), 0.5);
+    // Monotonic increase
+    let prev = 0;
+    for (let t = 0.1; t <= 1; t += 0.1) {
+      const val = easeInOutCubic(t);
+      assert.ok(val >= prev, `Value at ${t} (${val}) should be >= previous (${prev})`);
+      prev = val;
+    }
+  });
+
+  test('generateBezierPath creates non-linear trajectory with valid boundaries', () => {
+    const startX = 100, startY = 100;
+    const targetX = 800, targetY = 600;
+    const path = generateBezierPath(startX, startY, targetX, targetY, { steps: 25 });
+
+    assert.ok(Array.isArray(path), 'Path should be an array');
+    assert.ok(path.length >= 15, `Path should have at least 15 steps, got ${path.length}`);
+
+    // Last point must match target exactly
+    const lastPt = path[path.length - 1];
+    assert.strictEqual(lastPt.x, targetX);
+    assert.strictEqual(lastPt.y, targetY);
+
+    // Verify non-linear curve (control points deviate from direct straight line equation)
+    // Direct line slope: (targetY - startY) / (targetX - startX) = 500 / 700
+    let hasDeviation = false;
+    for (let i = 2; i < path.length - 2; i++) {
+      const pt = path[i];
+      const expectedYOnStraightLine = startY + ((pt.x - startX) * (targetY - startY)) / (targetX - startX);
+      if (Math.abs(pt.y - expectedYOnStraightLine) > 2) {
+        hasDeviation = true;
+        break;
+      }
+    }
+    assert.strictEqual(hasDeviation, true, 'Bezier trajectory should deviate naturally from robotic straight line');
+  });
+
+  console.log('\n--- 13. Testing Canvas, AudioContext & NetworkInformation Stealth ---');
+
+  test('getRandomChromeUA generates valid canvas and audio noise seeds', () => {
+    const ua = getRandomChromeUA();
+    assert.ok(typeof ua.canvasNoiseSeed === 'number' && ua.canvasNoiseSeed > 0);
+    assert.ok(typeof ua.audioNoiseSeed === 'number' && ua.audioNoiseSeed > 0);
+  });
+
+  await asyncTest('applyBrowserStealth injects Canvas, Audio, and Connection overrides', async () => {
+    let evaluatedCode = null;
+    let passedConfig = null;
+
+    const mockPage = {
+      setUserAgent: async () => {},
+      setViewport: async () => {},
+      evaluateOnNewDocument: async (fn, cfg) => {
+        evaluatedCode = fn.toString();
+        passedConfig = cfg;
+      }
+    };
+
+    const cfg = getRandomChromeUA();
+    await applyBrowserStealth(mockPage, cfg);
+
+    assert.ok(evaluatedCode.includes('Deep Canvas Micro-Noise Injection'), 'Should contain Canvas stealth patch');
+    assert.ok(evaluatedCode.includes('AudioContext & Oscillator Micro-Noise'), 'Should contain AudioContext stealth patch');
+    assert.ok(evaluatedCode.includes('NetworkInformation API Emulation'), 'Should contain NetworkInformation patch');
+    assert.strictEqual(passedConfig.canvasNoiseSeed, cfg.canvasNoiseSeed);
+    assert.strictEqual(passedConfig.audioNoiseSeed, cfg.audioNoiseSeed);
+  });
+
+  console.log('\n--- 14. Testing Chrome Header Ordering & ALPN Protocols ---');
+
+  test('orderChromeHeaders sorts headers to match Chrome network serialization exactly', () => {
+    const unorderedHeaders = {
+      'Accept-Language': 'en-US,en;q=0.9',
+      'User-Agent': 'Mozilla/5.0 ...',
+      'Host': 'example.com',
+      'Sec-Fetch-Site': 'none',
+      'Accept': 'text/html',
+      'sec-ch-ua': '"Chromium";v="130"',
+      'Connection': 'keep-alive',
+      'X-Custom-Tracking': 'custom_123'
+    };
+
+    const ordered = orderChromeHeaders(unorderedHeaders);
+    const keys = Object.keys(ordered);
+
+    // Host should be first, Connection second, sec-ch-ua before User-Agent, etc.
+    const hostIdx = keys.indexOf('Host');
+    const connIdx = keys.indexOf('Connection');
+    const secUaIdx = keys.indexOf('sec-ch-ua');
+    const uaIdx = keys.indexOf('User-Agent');
+    const acceptIdx = keys.indexOf('Accept');
+    const langIdx = keys.indexOf('Accept-Language');
+    const customIdx = keys.indexOf('X-Custom-Tracking');
+
+    assert.strictEqual(hostIdx, 0, 'Host must be the 1st header');
+    assert.strictEqual(connIdx, 1, 'Connection must be the 2nd header');
+    assert.ok(secUaIdx < uaIdx, 'sec-ch-ua must precede User-Agent');
+    assert.ok(uaIdx < acceptIdx, 'User-Agent must precede Accept');
+    assert.ok(acceptIdx < langIdx, 'Accept must precede Accept-Language');
+    assert.strictEqual(customIdx, keys.length - 1, 'Custom header should be appended at the end');
+    assert.strictEqual(ordered['X-Custom-Tracking'], 'custom_123');
+  });
+
+  test('applyTlsFingerprint configures ALPN protocols [http/1.1]', () => {
+    const reqOptions = {};
+    applyTlsFingerprint(reqOptions);
+    assert.ok(Array.isArray(reqOptions.ALPNProtocols));
+    assert.strictEqual(reqOptions.ALPNProtocols[0], 'http/1.1');
   });
 
   console.log(`\n🎉 ALL ${passedTests} TESTS PASSED SUCCESSFULLY!\n`);
