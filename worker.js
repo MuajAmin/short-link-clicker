@@ -28,6 +28,11 @@ const { expandGplinks } = require('./expandGplinks');
 const { expandDroplink, isDroplink } = require('./expandDroplink');
 const { expandShrinkme, isShrinkme } = require('./expandShrinkme');
 const { expandOuo, isOuo } = require('./expandOuo');
+
+function isGplinks(url) {
+  return /gplinks?\.(co|com)/i.test(url);
+}
+
 const bdPool = require('./brightDataPool');
 const { bandwidthController } = require('./bandwidthController');
 const AsyncBufferedLogger = require('./asyncLogger');
@@ -693,10 +698,11 @@ async function runSlot(slotId) {
     let finalResult = '';
     let durationMs = 0;
 
-    const initialEngineMode = isOuo(currentLink)
+    const isTurnstileLink = isOuo(currentLink) || isGplinks(currentLink);
+    const initialEngineMode = isTurnstileLink
       ? 'scraping_browser'
       : (isDroplink(currentLink) || isShrinkme(currentLink) ? 'local' : slotEngineMode);
-    const initialEngine = (initialEngineMode === 'scraping_browser' || isOuo(currentLink))
+    const initialEngine = (initialEngineMode === 'scraping_browser' || isTurnstileLink)
       ? 'Browser API'
       : 'Proxy';
 
@@ -726,7 +732,7 @@ async function runSlot(slotId) {
             context: expandContext,
             country: countryToUse,
             slotId,
-            mode: overrideMode || slotEngineMode,
+            mode: overrideMode || (isTurnstileLink ? 'scraping_browser' : initialEngineMode),
             excludeAccountIds: failedAccountIds
           }),
           timeoutPromise
@@ -836,18 +842,15 @@ async function runSlot(slotId) {
             logWarning(`[Slot #${slotId}] Attempt failed on ${currentLink} (${firstErr.message}). Retrying once with fresh session in 5s...`);
             await slotSleep(slotId, 5000);
 
-            // Failover engine on Turnstile solver failure: if Cloud API failed Turnstile, try Local Chromium + Real-Browser
+            // For Turnstile-protected links (GPLinks, Ouo), always stay on Scraping Browser with rotated account
             let retryEngine = initialEngine;
             let retryEngineMode = initialEngineMode;
             let retryModeArg = slotEngineMode;
 
-            if ((firstErr.message.includes('Turnstile solver failed') || firstErr.message.includes('resolve_fail')) && !isOuo(currentLink)) {
-              if (initialEngine === 'Browser API' || slotEngineMode === 'dual' || slotEngineMode === 'scraping_browser') {
-                retryEngine = 'Proxy';
-                retryEngineMode = 'proxy';
-                retryModeArg = 'local';
-                logWarning(`[Slot #${slotId}] Cloud Turnstile solver failed on ${currentLink}. Failing over to Local Chromium + Real-Browser for retry...`);
-              }
+            if (isTurnstileLink) {
+              retryEngine = 'Browser API';
+              retryEngineMode = 'scraping_browser';
+              retryModeArg = 'scraping_browser';
             }
 
             expandContext = {
@@ -955,8 +958,8 @@ async function runSlot(slotId) {
     const isBrowserApi =
       proxyInfo.mode === 'scraping_browser' ||
       proxyInfo.engine === 'Browser API' ||
-      slotEngineMode === 'scraping_browser' ||
-      isOuo(currentLink);
+      initialEngineMode === 'scraping_browser' ||
+      isTurnstileLink;
     const logModeTag = isBrowserApi ? '☁️ Cloud API' : '🖥️ Local Proxy';
 
     stats.lastClick = {

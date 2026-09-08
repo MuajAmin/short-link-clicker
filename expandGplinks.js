@@ -176,8 +176,9 @@ async function expandGplinks(shortlinkUrl, options = {}) {
   const slotId = options.slotId || null;
   const excludeAccountIds = options.excludeAccountIds || [];
   let engineMode = (options.mode || process.env.BROWSER_MODE || 'scraping_browser').toLowerCase();
-  if (engineMode === 'dual') {
-    engineMode = (slotId && slotId % 2 === 0) ? 'local' : 'scraping_browser';
+  // GPLinks requires Scraping Browser to solve Cloudflare Turnstile in Phase 3
+  if (engineMode === 'dual' || engineMode === 'local' || engineMode === 'proxy') {
+    engineMode = 'scraping_browser';
   }
   const targetCountry = options.country || null;
   let sbrConfig = engineMode === 'scraping_browser' ? getScrapingBrowserConfig(targetCountry, slotId, excludeAccountIds) : null;
@@ -1740,7 +1741,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       try {
         phase3Cdp = await page.target().createCDPSession();
         log('Created fresh Phase 3 CDP session for Captcha.solve');
-        phase3Cdp.send('Captcha.solve', { detectTimeout: 30000 }).then((res) => {
+        phase3Cdp.send('Captcha.solve', { detectTimeout: 45000 }).then((res) => {
           log('Phase 3 Captcha.solve response:', JSON.stringify(res));
           if (res && res.status === 'solve_failed') {
             captchaSolveFailed = true;
@@ -2026,9 +2027,9 @@ async function expandGplinks(shortlinkUrl, options = {}) {
           throw new Error(`Turnstile solver failed on this IP session (${captchaSolveError || 'resolve_fail'}) — rotating session`);
         }
 
-        // Fast-fail if Scraping Browser exceeded 32s without acquiring a Turnstile token
-        if (isScrapingBrowser && elapsedP3 > 32000 && info.tokenLen === 0) {
-          throw new Error(`Turnstile solver timed out (no token after 32s) — rotating session`);
+        // Fast-fail if Scraping Browser exceeded 45s without acquiring a Turnstile token
+        if (isScrapingBrowser && elapsedP3 > 45000 && info.tokenLen === 0) {
+          throw new Error(`Turnstile solver timed out (no token after 45s) — rotating session`);
         }
 
         // When Turnstile is solved (tokenLen > 50) and button is enabled (btnDisabled === false)
