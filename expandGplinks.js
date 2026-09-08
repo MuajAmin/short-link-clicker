@@ -1103,6 +1103,31 @@ async function expandGplinks(shortlinkUrl, options = {}) {
           continue;
         }
 
+        // Connection closed/reset: try navigating to base shortlink URL and clicking the skip button
+        if ((navErr.message.includes('ERR_CONNECTION_CLOSED') || navErr.message.includes('ERR_FAILED') || navErr.message.includes('ERR_CONNECTION_RESET')) && phase1Retries < maxPhase1Retries) {
+          phase1Retries++;
+          log(`Phase 1: Connection closed/reset on direct bypass URL — attempting base shortlink fallback: ${shortlinkUrl} (attempt ${phase1Retries}/${maxPhase1Retries})`);
+          try {
+            await page.goto(shortlinkUrl, gotoOptions);
+            const skipClicked = await page.evaluate(() => {
+              const btn = document.querySelector('.gate-btn-skip, a[href*="skip_sub"], button[class*="skip"]');
+              if (btn) {
+                btn.click();
+                return true;
+              }
+              return false;
+            }).catch(() => false);
+            if (skipClicked) {
+              log('Phase 1: Successfully clicked skip button on gate page');
+              break;
+            }
+          } catch (baseErr) {
+            log('Phase 1 base goto notice:', baseErr.message);
+          }
+          await new Promise(r => setTimeout(r, 1500));
+          continue;
+        }
+
         const latestIpInfo = await ipInfoPromise.catch(() => null);
         if (latestIpInfo && latestIpInfo.error) {
           throw new Error(`Proxy error: ${latestIpInfo.error}`);
@@ -1114,6 +1139,22 @@ async function expandGplinks(shortlinkUrl, options = {}) {
         } else {
           throw navErr;
         }
+      }
+    }
+
+    // If landed on gate page (with "Continue with ads" button), click it to advance to publisher
+    if (page.url().includes('gplinks.co') || page.url().includes('gplinks.com')) {
+      const hasGateBtn = await page.evaluate(() => {
+        const btn = document.querySelector('.gate-btn-skip, a[href*="skip_sub"], button[class*="skip"]');
+        if (btn) {
+          btn.click();
+          return true;
+        }
+        return false;
+      }).catch(() => false);
+      if (hasGateBtn) {
+        log('Phase 1: Found gate skip button on page, clicked to advance to publisher');
+        await new Promise(r => setTimeout(r, 2000));
       }
     }
 
@@ -1162,14 +1203,15 @@ async function expandGplinks(shortlinkUrl, options = {}) {
           publisherOrigin = new URL(u).origin;
         } catch (_) {}
 
-        // Check if we've arrived on the article post or gpfConfig is present
+        // Check if we've arrived on the article post, publisher elements, or gpfConfig is present
         const hasSessionOrArticle = await page.evaluate(() => {
           return (typeof window.gpfConfig !== 'undefined' && !!window.gpfConfig) ||
                  document.querySelector('.gpf-flow') !== null ||
-                 document.querySelector('.gpf-flow-mount') !== null;
+                 document.querySelector('.gpf-flow-mount') !== null ||
+                 document.querySelector('#VerifyBtn, .VerifyBtn, #NextBtn, .NextBtn, #myTimerDiv, #myTimer, #StepInfo, #GoNewxtDiv') !== null;
         }).catch(() => false);
 
-        // If URL has an article slug or flow is mounted, redirect has settled
+        // If URL has an article slug or flow is mounted or publisher elements present, redirect has settled
         if (hasSessionOrArticle || (u.includes('-') && !u.endsWith('.co.in/') && !u.endsWith('.co.in') && !u.endsWith('.com/') && !u.endsWith('.com'))) {
           break;
         }
@@ -1193,9 +1235,8 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     // ----------------------------------------------------
     log('Phase 2: Handling Publisher Blog steps on:', page.url());
 
-    // Wait for WordPress gplinks-flow plugin to initialize
-    // Extended timeout and broader detection for various publisher site implementations
-    const gpfInitTimeout = isScrapingBrowser ? 50000 : 40000;
+    // Wait for WordPress gplinks-flow plugin or publisher theme to initialize
+    const gpfInitTimeout = isScrapingBrowser ? 15000 : 12000;
     await page.waitForFunction(() => {
       // Check all known gpf-flow plugin indicators
       if (typeof window.gpfConfig !== 'undefined' && !!window.gpfConfig) return true;
@@ -1206,13 +1247,17 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       if (document.querySelector('.gpf-timer-text')) return true;
       if (document.querySelector('.gpf-btn--verify')) return true;
       if (document.querySelector('.gpf-step-info')) return true;
-      // Some publishers use a different container class
       if (document.querySelector('#gpf-container')) return true;
       if (document.querySelector('.gplinks-flow')) return true;
+      // Modern publisher theme elements (e.g. skrresults.com / astra custom theme)
+      if (document.querySelector('#VerifyBtn, .VerifyBtn, button[id*="Verify" i], button[class*="Verify" i]')) return true;
+      if (document.querySelector('#NextBtn, .NextBtn, [id*="NextBtn" i], [class*="NextBtn" i], #GoNewxtDiv')) return true;
+      if (document.querySelector('#myTimerDiv, #myWaitingDiv, #myTimer, [id*="timer" i], [id*="Waiting" i]')) return true;
+      if (document.querySelector('#StepInfo, [id*="StepInfo" i], .NextInfo')) return true;
       return false;
     }, { timeout: gpfInitTimeout }).catch(async (err) => {
       // If gpf-flow didn't initialize, try injecting the plugin bootstrap manually
-      log('gpf-flow init timeout, attempting manual bootstrap...');
+      log('gpf-flow init notice, checking for custom publisher or bootstrap...');
       const bootstrapResult = await page.evaluate(() => {
         // Check if there's a gpf script tag that hasn't executed yet
         const scripts = document.querySelectorAll('script[src*="gpf"], script[src*="gplinks"]');
@@ -1220,6 +1265,9 @@ async function expandGplinks(shortlinkUrl, options = {}) {
         // Check if there's a data-gpf-rest attribute anywhere
         const restEl = document.querySelector('[data-gpf-rest]');
         if (restEl) return { found: true, rest: restEl.getAttribute('data-gpf-rest') };
+        // Check if custom publisher elements are active
+        const hasCustomTheme = document.querySelector('#VerifyBtn, .VerifyBtn, #NextBtn, .NextBtn, #myTimerDiv, #myTimer');
+        if (hasCustomTheme) return { found: true, customTheme: true };
         return { found: false };
       }).catch(() => ({ found: false }));
       log('Bootstrap check result:', JSON.stringify(bootstrapResult));
@@ -1235,6 +1283,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     let lastVerifyClickTime = 0;
     let stuckIterations = 0; // track how many loops without progress
     let lastStepText = '';
+    let lastTimerValue = -1;
     let restApiFallbackAttempted = false;
 
     while (Date.now() - phase2Start < phase2MaxWaitMs) {
@@ -1250,11 +1299,11 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       // Check current DOM step elements with expanded selectors
       const state = await page.evaluate(() => {
         // Multiple selector patterns for each element type
-        const timer = document.querySelector('.gpf-timer-text, .gpf-timer, .timer-text, [class*="timer"]');
-        const verifyBtn = document.querySelector('.gpf-btn--verify, .gpf-verify, button[class*="verify"], a[class*="verify"], [data-action="verify"]');
-        const contBtn = document.querySelector('.gpf-btn--continue, .gpf-continue, button[class*="continue"], a[class*="continue"], [data-action="continue"]');
-        const contWrap = document.querySelector('.gpf-continue-wrap, .gpf-continue-wrapper, [class*="continue-wrap"]');
-        const info = document.querySelector('.gpf-step-info, .gpf-step, [class*="step-info"]');
+        const timer = document.querySelector('.gpf-timer-text, .gpf-timer, .timer-text, [class*="timer" i], #myTimer, #myTimerDiv, #myWaitingDiv, [id*="timer" i], [id*="Waiting" i]');
+        const verifyBtn = document.querySelector('.gpf-btn--verify, .gpf-verify, button[class*="verify" i], a[class*="verify" i], [data-action="verify"], #VerifyBtn, .VerifyBtn, button[id*="Verify" i]');
+        const contBtn = document.querySelector('.gpf-btn--continue, .gpf-continue, button[class*="continue" i], a[class*="continue" i], [data-action="continue"], #NextBtn, .NextBtn, [id*="NextBtn" i], [class*="NextBtn" i], #GoNewxtDiv a, a.NextBtn');
+        const contWrap = document.querySelector('.gpf-continue-wrap, .gpf-continue-wrapper, [class*="continue-wrap" i], #GoNewxtDiv, [id*="GoNewxt" i]');
+        const info = document.querySelector('.gpf-step-info, .gpf-step, [class*="step-info" i], #StepInfo, [id*="StepInfo" i], .NextInfo');
 
         // Enhanced visibility check — also check for opacity, display
         function isVisible(el) {
@@ -1265,14 +1314,11 @@ async function expandGplinks(shortlinkUrl, options = {}) {
           if (style.display === 'none') return false;
           if (style.visibility === 'hidden') return false;
           if (parseFloat(style.opacity) < 0.1) return false;
+          if (el.style && el.style.display === 'none') return false;
           // offsetParent null check (but not for fixed/sticky positioned)
           if (el.offsetParent === null && style.position !== 'fixed' && style.position !== 'sticky') return false;
           return true;
         }
-
-        const isVerifyVisible = isVisible(verifyBtn);
-        // For continue button: check wrapper hidden state too, but also check without wrapper
-        const isContVisible = isVisible(contBtn) && (contWrap ? !contWrap.hidden : true);
 
         // Parse timer value — handles "15", "Please wait 15 seconds...", etc.
         let timerValue = -1;
@@ -1288,6 +1334,18 @@ async function expandGplinks(shortlinkUrl, options = {}) {
             if (numMatch) timerValue = parseInt(numMatch[1], 10);
           }
         }
+
+        const isContVisible = isVisible(contBtn) && (contWrap ? (!contWrap.hidden && window.getComputedStyle(contWrap).display !== 'none') : true);
+
+        // Auto-reveal verify button ONLY if timer reached 0 AND continue button is not yet visible
+        if (timerValue === 0 && verifyBtn && !isVisible(verifyBtn) && !isContVisible) {
+          verifyBtn.style.setProperty('display', 'flex', 'important');
+          verifyBtn.style.setProperty('visibility', 'visible', 'important');
+          verifyBtn.hidden = false;
+        }
+
+        // If continue/next is visible, verification is already complete!
+        const isVerifyVisible = !isContVisible && isVisible(verifyBtn);
 
         // Check if gpfConfig or REST API info is available for direct advance
         let hasGpfConfig = false;
@@ -1305,7 +1363,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
           }
         } catch (_) {}
 
-        // Look for any gplinks return URL already present in the page
+        // Look for any gplinks return URL already present in the page or cookies
         let gplinksReturnUrl = null;
         const allLinks = document.querySelectorAll('a[href]');
         for (const a of allLinks) {
@@ -1314,6 +1372,22 @@ async function expandGplinks(shortlinkUrl, options = {}) {
             gplinksReturnUrl = a.href;
             break;
           }
+        }
+        if (!gplinksReturnUrl) {
+          try {
+            const matchLid = document.cookie.match(/(?:^|;\s*)lid=([^;]+)/);
+            const matchPid = document.cookie.match(/(?:^|;\s*)pid=([^;]+)/);
+            const matchVid = document.cookie.match(/(?:^|;\s*)vid=([^;]+)/);
+            const matchStep = document.cookie.match(/(?:^|;\s*)step_count=([^;]+)/);
+            const matchPages = document.cookie.match(/(?:^|;\s*)pages=([^;]+)/);
+            if (matchLid && matchPid && matchVid) {
+              const stepCount = matchStep ? parseInt(matchStep[1], 10) : 0;
+              const pagesCount = matchPages ? parseInt(matchPages[1], 10) : 3;
+              if (stepCount >= pagesCount) {
+                gplinksReturnUrl = `https://gplinks.co/${matchLid[1]}?pid=${matchPid[1]}&vid=${matchVid[1]}`;
+              }
+            }
+          } catch (_) {}
         }
 
         return {
@@ -1338,21 +1412,100 @@ async function expandGplinks(shortlinkUrl, options = {}) {
 
         // If a gplinks return URL is directly available in the page, navigate to it
         if (state.gplinksReturnUrl) {
-          log('Found gplinks return URL in page DOM:', state.gplinksReturnUrl);
+          log('Found gplinks return URL in page DOM/cookies:', state.gplinksReturnUrl);
           await page.goto(state.gplinksReturnUrl, { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {});
           await new Promise(r => setTimeout(r, 2000));
           continue;
         }
 
-        // Track if we're making progress
-        if (state.stepText && state.stepText !== lastStepText) {
-          lastStepText = state.stepText;
+        // Track if we're making progress (either stepText changed, or timer is actively counting down)
+        const isTimerProgressing = state.timerValue >= 0 && state.timerValue !== lastTimerValue;
+        const isStepProgressing = state.stepText && state.stepText !== lastStepText;
+        if (isStepProgressing || isTimerProgressing) {
+          if (isStepProgressing) lastStepText = state.stepText;
+          if (isTimerProgressing) lastTimerValue = state.timerValue;
           stuckIterations = 0;
         } else {
           stuckIterations++;
         }
 
         log(`Phase 2 step: "${state.stepText}" timer="${state.timerText}" timerVal=${state.timerValue} verify=${state.isVerifyVisible} continue=${state.isContVisible} stuck=${stuckIterations}`);
+
+        if (state.isContVisible) {
+          const now = Date.now();
+          if (now - lastContinueClickTime > 2000) {
+            lastContinueClickTime = now;
+            log(`[${state.stepText || 'Flow'}] Verification complete! Clicking CONTINUE / NEXT button...`);
+            // Scroll into view
+            await page.evaluate(() => {
+              const btn = document.querySelector('#NextBtn, .NextBtn, #GoNewxtDiv a, a.NextBtn, .gpf-btn--continue, .gpf-continue, button[class*="continue" i], a[class*="continue" i], [data-action="continue"]');
+              if (btn) btn.scrollIntoView({ behavior: 'instant', block: 'center' });
+              // Ensure any wrapper link navigates in current tab
+              const a = document.querySelector('.gpf-continue-wrap a, [class*="continue-wrap" i] a, #GoNewxtDiv a');
+              if (a) {
+                a.removeAttribute('target');
+                a.target = '_self';
+              }
+            }).catch(() => {});
+            await new Promise(r => setTimeout(r, 300));
+
+            const preClickUrl = state.url;
+            // CDP-level click: prefer the <a> wrapper (triggers navigation), then the button
+            try {
+              const contSelector = await page.evaluate(() => {
+                const selectors = [
+                  '#NextBtn', '.NextBtn', '#GoNewxtDiv a', 'a.NextBtn',
+                  '.gpf-btn--continue', '.gpf-continue', 'button[class*="continue" i]', 'a[class*="continue" i]', '[data-action="continue"]',
+                  '.gpf-continue-wrap a', '[class*="continue-wrap" i] a'
+                ];
+                for (const s of selectors) {
+                  const el = document.querySelector(s);
+                  if (el && window.getComputedStyle(el).display !== 'none') return s;
+                }
+                return '#NextBtn';
+              }).catch(() => '#NextBtn');
+              const clicked = await humanClick(page, contSelector);
+              if (!clicked) await page.click(contSelector).catch(() => {});
+            } catch (_) {}
+
+            // In-page fallback: also trigger .click() and submit form in page context
+            await page.evaluate(() => {
+              const btn = document.querySelector('#NextBtn, .NextBtn, #GoNewxtDiv a, a.NextBtn, .gpf-btn--continue, .gpf-continue, button[class*="continue" i], a[class*="continue" i], [data-action="continue"]');
+              if (btn) {
+                btn.click();
+                btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                const a = btn.closest('a') || document.querySelector('.gpf-continue-wrap a, [class*="continue-wrap" i] a, #GoNewxtDiv a');
+                if (a && a !== btn) a.click();
+              }
+              const form = document.querySelector('#adsForm');
+              if (form) {
+                try {
+                  const submitEvent = new Event('submit', { bubbles: true, cancelable: true });
+                  form.dispatchEvent(submitEvent);
+                } catch (_) {}
+              }
+            }).catch(() => {});
+
+            // Wait for navigation or DOM transition to settle
+            await new Promise(r => setTimeout(r, 3000));
+
+            // If page didn't navigate, try direct link follow as last resort
+            const postClickUrl = page.url();
+            if (postClickUrl === preClickUrl) {
+              const linkHref = await page.evaluate(() => {
+                const a = document.querySelector('.gpf-continue-wrap a, [class*="continue-wrap" i] a, #GoNewxtDiv a');
+                return a && a.href && a.href !== '#' && !a.href.startsWith('javascript:') ? a.href : null;
+              }).catch(() => null);
+              if (linkHref && linkHref !== preClickUrl) {
+                log('CONTINUE click did not navigate, following link directly:', linkHref);
+                await page.goto(linkHref, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+              }
+            }
+            stuckIterations = 0;
+          }
+          await new Promise(r => setTimeout(r, 2000));
+          continue;
+        }
 
         if (state.isVerifyVisible) {
           const now = Date.now();
@@ -1361,18 +1514,19 @@ async function expandGplinks(shortlinkUrl, options = {}) {
             log(`[${state.stepText || 'Flow'}] Countdown finished! Clicking VERIFY button...`);
             // Scroll into view, then CDP-level click for trusted mouse events
             await page.evaluate(() => {
-              const btn = document.querySelector('.gpf-btn--verify, .gpf-verify, button[class*="verify"], a[class*="verify"], [data-action="verify"]');
+              const btn = document.querySelector('.gpf-btn--verify, .gpf-verify, button[class*="verify" i], a[class*="verify" i], [data-action="verify"], #VerifyBtn, .VerifyBtn, button[id*="Verify" i]');
               if (btn) btn.scrollIntoView({ behavior: 'instant', block: 'center' });
             }).catch(() => {});
             await new Promise(r => setTimeout(r, 300));
             try {
               const verifySelector = await page.evaluate(() => {
-                const selectors = ['.gpf-btn--verify', '.gpf-verify', 'button[class*="verify"]', 'a[class*="verify"]', '[data-action="verify"]'];
+                const selectors = ['#VerifyBtn', '.VerifyBtn', 'button[id*="Verify" i]', '.gpf-btn--verify', '.gpf-verify', 'button[class*="verify" i]', 'a[class*="verify" i]', '[data-action="verify"]'];
                 for (const s of selectors) {
-                  if (document.querySelector(s)) return s;
+                  const el = document.querySelector(s);
+                  if (el && window.getComputedStyle(el).display !== 'none') return s;
                 }
-                return '.gpf-btn--verify';
-              }).catch(() => '.gpf-btn--verify');
+                return '#VerifyBtn';
+              }).catch(() => '#VerifyBtn');
               const clicked = await humanClick(page, verifySelector);
               if (!clicked) {
                 await page.click(verifySelector).catch(() => {});
@@ -1380,7 +1534,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
             } catch (_) {
               // Fallback: evaluate-based click
               await page.evaluate(() => {
-                const btn = document.querySelector('.gpf-btn--verify, .gpf-verify, button[class*="verify"], a[class*="verify"], [data-action="verify"]');
+                const btn = document.querySelector('.gpf-btn--verify, .gpf-verify, button[class*="verify" i], a[class*="verify" i], [data-action="verify"], #VerifyBtn, .VerifyBtn, button[id*="Verify" i]');
                 if (btn) {
                   btn.click();
                   btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
@@ -1393,80 +1547,22 @@ async function expandGplinks(shortlinkUrl, options = {}) {
           continue;
         }
 
-        if (state.isContVisible) {
-          const now = Date.now();
-          if (now - lastContinueClickTime > 2000) {
-            lastContinueClickTime = now;
-            log(`[${state.stepText || 'Flow'}] Verification complete! Clicking CONTINUE button...`);
-            // Scroll into view
-            await page.evaluate(() => {
-              const btn = document.querySelector('.gpf-btn--continue, .gpf-continue, button[class*="continue"], a[class*="continue"], [data-action="continue"]');
-              if (btn) btn.scrollIntoView({ behavior: 'instant', block: 'center' });
-              // Ensure any wrapper link navigates in current tab
-              const a = document.querySelector('.gpf-continue-wrap a, [class*="continue-wrap"] a');
-              if (a) {
-                a.removeAttribute('target');
-                a.target = '_self';
-              }
-            }).catch(() => {});
-            await new Promise(r => setTimeout(r, 300));
-
-            const preClickUrl = state.url;
-            // CDP-level click: prefer the <a> wrapper (triggers navigation), then the button
-            try {
-              const hasWrapLink = await page.evaluate(() => {
-                return !!(document.querySelector('.gpf-continue-wrap a') || document.querySelector('[class*="continue-wrap"] a'));
-              }).catch(() => false);
-              if (hasWrapLink) {
-                const wrapSelector = await page.evaluate(() => {
-                  if (document.querySelector('.gpf-continue-wrap a')) return '.gpf-continue-wrap a';
-                  return '[class*="continue-wrap"] a';
-                }).catch(() => '.gpf-continue-wrap a');
-                const clicked = await humanClick(page, wrapSelector);
-                if (!clicked) await page.click(wrapSelector).catch(() => {});
-              } else {
-                const contSelector = await page.evaluate(() => {
-                  const selectors = ['.gpf-btn--continue', '.gpf-continue', 'button[class*="continue"]', 'a[class*="continue"]', '[data-action="continue"]'];
-                  for (const s of selectors) {
-                    if (document.querySelector(s)) return s;
-                  }
-                  return '.gpf-btn--continue';
-                }).catch(() => '.gpf-btn--continue');
-                const clicked = await humanClick(page, contSelector);
-                if (!clicked) await page.click(contSelector).catch(() => {});
-              }
-            } catch (_) {
-              // Fallback: evaluate-based click
-              await page.evaluate(() => {
-                const btn = document.querySelector('.gpf-btn--continue, .gpf-continue, button[class*="continue"], a[class*="continue"], [data-action="continue"]');
-                if (btn) {
-                  btn.click();
-                  btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-                  const a = btn.closest('a') || document.querySelector('.gpf-continue-wrap a, [class*="continue-wrap"] a');
-                  if (a) a.click();
-                }
-              }).catch(() => {});
+        // If stuck for too long after timer has finished, attempt to reveal and trigger Verify or Next
+        if (stuckIterations > 20 && state.timerValue <= 0 && !state.isVerifyVisible && !state.isContVisible) {
+          log('Stuck in Phase 2 with timer at 0 — attempting to reveal and trigger Verify/Next button...');
+          await page.evaluate(() => {
+            const v = document.querySelector('#VerifyBtn, .VerifyBtn');
+            if (v) {
+              v.style.setProperty('display', 'flex', 'important');
+              v.style.setProperty('visibility', 'visible', 'important');
+              v.hidden = false;
+              v.click();
             }
-
-            // Wait for navigation or DOM transition to settle
-            await new Promise(r => setTimeout(r, 3000));
-
-            // If page didn't navigate, try direct link follow as last resort
-            const postClickUrl = page.url();
-            if (postClickUrl === preClickUrl) {
-              const linkHref = await page.evaluate(() => {
-                const a = document.querySelector('.gpf-continue-wrap a, [class*="continue-wrap"] a');
-                return a && a.href ? a.href : null;
-              }).catch(() => null);
-              if (linkHref && linkHref !== preClickUrl) {
-                log('CONTINUE click did not navigate, following link directly:', linkHref);
-                await page.goto(linkHref, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
-              }
+            const n = document.querySelector('#NextBtn, .NextBtn');
+            if (n && window.getComputedStyle(n).display !== 'none') {
+              n.click();
             }
-            stuckIterations = 0;
-          }
-          await new Promise(r => setTimeout(r, 2000));
-          continue;
+          }).catch(() => {});
         }
 
         // Timer is at 0 but no button visible — try force-triggering the step via REST API
@@ -1611,8 +1707,17 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       } else {
         log('Fallback advance() failed:', advanceResult ? advanceResult.error : 'null');
 
-        // Strategy 2: Scrape page for any gplinks redirect URL in links, scripts, or meta tags
+        // Strategy 2: Scrape page or read cookies for any gplinks redirect URL
         const gplinksUrl = await page.evaluate(() => {
+          // Check cookies first
+          try {
+            const matchLid = document.cookie.match(/(?:^|;\s*)lid=([^;]+)/);
+            const matchPid = document.cookie.match(/(?:^|;\s*)pid=([^;]+)/);
+            const matchVid = document.cookie.match(/(?:^|;\s*)vid=([^;]+)/);
+            if (matchLid && matchPid && matchVid) {
+              return `https://gplinks.co/${matchLid[1]}?pid=${matchPid[1]}&vid=${matchVid[1]}`;
+            }
+          } catch (_) {}
           // Check anchor tags
           const allLinks = Array.from(document.querySelectorAll('a[href]'));
           for (const a of allLinks) {

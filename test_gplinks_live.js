@@ -16,7 +16,7 @@ const TEST_URL = process.argv[2] || 'https://gplinks.co/QyPXupd0';
     const result = await expandGplinks(TEST_URL, {
       debug: true,
       fullResult: true,
-      mode: 'local',           // Use local chromium + proxy
+      mode: process.argv[3] || process.env.BROWSER_MODE || 'scraping_browser',
       slotId: 99,              // Test slot
       context: {}
     });
