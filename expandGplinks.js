@@ -420,50 +420,9 @@ async function expandGplinks(shortlinkUrl, options = {}) {
         cdpClient = await page.target().createCDPSession();
         log('[BW-Save] Created CDP session for bandwidth optimization');
 
-        // Anti-Detection: Timezone, Locale & Stealth Spoofing matching proxy country
-        const sessionCountry = proxyDetails.countryCode || targetCountry || 'us';
-        await applyBrowserGeoSpoof(page, cdpClient, sessionCountry);
-        await applyBrowserStealth(page, sessionUa, cdpClient);
-
-        // Inject anti ad-blocker detection scripts BEFORE any page loads (with native cloaking)
-        await page.evaluateOnNewDocument(() => {
-          function makeNative(fn, name) {
-            const funcName = name || fn.name || '';
-            const str = `function ${funcName}() { [native code] }`;
-            try { Object.defineProperty(fn, 'name', { value: funcName, configurable: true }); } catch (_) {}
-            try {
-              Object.defineProperty(fn, 'toString', { value: function () { return str; }, writable: true, configurable: true });
-              Object.defineProperty(fn.toString, 'toString', { value: function () { return 'function toString() { [native code] }'; }, writable: true, configurable: true });
-            } catch (_) {}
-            return fn;
-          }
-
-          Object.defineProperty(window, 'adsbygoogle', {
-            value: { loaded: true, push() { return this; }, length: 1 },
-            writable: true, configurable: true
-          });
-          window.canRunAds = true;
-          window.isAdBlockActive = false;
-          window.googletag = window.googletag || {
-            cmd: [], pubads: () => ({
-              addEventListener() {}, enableSingleRequest() {},
-              setTargeting() {}, collapseEmptyDivs() {}
-            }), enableServices() {}
-          };
-
-          const AD_PATTERNS = [
-            'adsbygoogle', 'ad-slot', 'ad-container', 'ad_unit',
-            'adsbox', 'ad-banner', 'adbanner', 'ad-placeholder',
-            'google-ad', 'sponsor', 'adwrapper', 'ad-wrapper'
-          ];
-          function isAdElement(el) {
-            if (!el || !el.getAttribute) return false;
-            const id = (el.id || '').toLowerCase();
-            const cls = (typeof el.className === 'string' ? el.className : '').toLowerCase();
-            const dataAd = el.getAttribute('data-ad-slot') || el.getAttribute('data-ad-client');
-            return dataAd || AD_PATTERNS.some(p => id.includes(p) || cls.includes(p));
-          }
-        });
+        // Bright Data Scraping Browser manages its own stealth, timezone, locale and anti-detection
+        // natively at the browser engine level. We deliberately do NOT inject prototype tampering
+        // or stealth scripts here, as doing so flags Cloudflare Turnstile heuristics.
 
         // CDP Fetch-based interception: block/stub ads, images, fonts, media + strip proxy headers
         await cdpClient.send('Fetch.enable', {
@@ -549,8 +508,20 @@ async function expandGplinks(shortlinkUrl, options = {}) {
               return;
             }
 
-            // 1. NEVER block: Cloudflare Turnstile & ALL Cloudflare resources
-            if (url.includes('cloudflare.com') || url.includes('cloudflare.net') || url.includes('turnstile') || url.includes('cf-beacon') || url.includes('cdn-cgi')) {
+            // 1. NEVER block: Cloudflare Turnstile, challenges, insights, beacons & Captcha resources
+            const isVerification = url.includes('cloudflare.com') ||
+              url.includes('cloudflareinsights.com') ||
+              url.includes('challenges.cloudflare.com') ||
+              url.includes('cloudflare.net') ||
+              url.includes('turnstile') ||
+              url.includes('cf-beacon') ||
+              url.includes('cdn-cgi') ||
+              url.includes('recaptcha') ||
+              url.includes('google.com/recaptcha') ||
+              url.includes('gstatic.com') ||
+              url.includes('hcaptcha');
+
+            if (isVerification) {
               allowedRequestsCount++;
               await cdpClient.send('Fetch.continueRequest', { requestId }).catch(() => {});
               return;
@@ -1923,15 +1894,14 @@ async function expandGplinks(shortlinkUrl, options = {}) {
           break;
         }
 
-        // If Turnstile is still pending, attempt solving ONLY in Local mode
-        // (In Scraping Browser mode, the cloud solver handles interaction; manual clicks cause event conflicts)
+        // If Turnstile is still pending, attempt solving / clicking
+        // (In Scraping Browser mode, give cloud solver first 10s, then attempt gentle fallback clicks)
         const elapsedP3 = Date.now() - phase3Start;
-        if (!isScrapingBrowser && info.tokenLen === 0) {
-          // Strategy 1: Click the Turnstile widget container directly via CDP (bounding box)
-          // This is more reliable than trying to find elements inside cross-origin iframes
-          if (elapsedP3 > 5000) {
+        if (info.tokenLen === 0) {
+          const shouldAttemptClick = !isScrapingBrowser ? (elapsedP3 > 5000) : (elapsedP3 > 10000);
+          if (shouldAttemptClick && (elapsedP3 % 4000 < 1500)) {
+            // Strategy 1: Click the Turnstile widget container directly via CDP (bounding box)
             try {
-              // Find the Turnstile container or iframe element on the MAIN page
               const turnstileBox = await page.evaluate(() => {
                 const selectors = [
                   '.cf-turnstile', '[data-sitekey]', 'iframe[src*="cloudflare"]',
@@ -1956,7 +1926,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
                 return null;
               }).catch(() => null);
 
-              if (turnstileBox && elapsedP3 % 5000 < 2000) {
+              if (turnstileBox) {
                 // CDP-level mouse click on the Turnstile checkbox (approx 35px from left edge)
                 const clickX = turnstileBox.x - (turnstileBox.w / 2) + Math.min(35, turnstileBox.w * 0.15);
                 const clickY = turnstileBox.y;
@@ -1971,11 +1941,10 @@ async function expandGplinks(shortlinkUrl, options = {}) {
               const frames = page.frames();
               for (const f of frames) {
                 if (f.url().includes('cloudflare') || f.url().includes('turnstile') || f.url().includes('challenge')) {
-                  // Try multiple selectors for different Turnstile versions
                   const box = await f.$('input[type="checkbox"], .ctp-checkbox-label, #challenge-stage, .mark, .cb-lb, label');
                   if (box) {
                     await box.click().catch(() => {});
-                    log('Attempted click on Turnstile element inside iframe (Local mode)');
+                    log('Attempted click on Turnstile element inside iframe');
                     break;
                   }
                 }
@@ -2017,12 +1986,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
           }
         }
 
-        // Fast-fail IMMEDIATELY if Bright Data cloud captcha solver reported solve_failed or error
-        if (isScrapingBrowser && captchaSolveFailed && info.tokenLen === 0) {
-          throw new Error(`Turnstile solver failed on this IP session (${captchaSolveError || 'resolve_fail'}) — rotating session`);
-        }
-
-        // Fast-fail if Scraping Browser exceeded 45s without acquiring a Turnstile token
+        // Fast-fail only if Scraping Browser exceeded 45s without acquiring a Turnstile token
         if (isScrapingBrowser && elapsedP3 > 45000 && info.tokenLen === 0) {
           throw new Error(`Turnstile solver timed out (no token after 45s) — rotating session`);
         }
