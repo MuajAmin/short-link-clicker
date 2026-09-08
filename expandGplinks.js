@@ -278,6 +278,9 @@ async function expandGplinks(shortlinkUrl, options = {}) {
   let browser;
   let page;
   let cdpClient = null;
+  let localInterceptionBypassed = false;
+  let cdpFetchTemporarilyDisabled = false;
+  let localInterceptionTemporarilyDisabled = false;
 
   if (isScrapingBrowser) {
     const puppeteer = require('rebrowser-puppeteer-core');
@@ -343,7 +346,8 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       '--enforce-webrtc-ip-permission-check',
       // ── Anti-Detection: Dynamic screen & window size ──
       `--window-size=${sessionUa.screen?.width || 1366},${sessionUa.screen?.height || 768}`,
-      '--disable-features=Prerender2,SpeculationRulesPrefetchProxy,MediaRouter,OptimizationHints', // No speculative loading
+      '--disable-features=Prerender2,SpeculationRulesPrefetchProxy,MediaRouter,OptimizationHints,SubresourceFilter', // No speculative loading or subresource filtering
+      '--safebrowsing-disable-download-protection',
       '--disable-extensions',             // No extension resource loading
       '--disable-client-side-phishing-detection', // No safe-browsing downloads
       '--disk-cache-size=104857600',      // 100MB disk cache for reuse across phases
@@ -746,6 +750,8 @@ async function expandGplinks(shortlinkUrl, options = {}) {
         writable: true,
         configurable: true
       });
+      window.canRunAds = true;
+      window.isAdBlockActive = false;
 
       // 1b. For bait-element detection: if an ad element has 0 height
       //     (because its image didn't load), report fake dimensions.
@@ -875,7 +881,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       /sponsor/i
     ];
 
-    let localInterceptionBypassed = false;
+    localInterceptionBypassed = false;
     const LOCAL_CORS_HEADERS = {
       'access-control-allow-origin': '*',
       'access-control-allow-methods': 'GET, POST, OPTIONS, HEAD',
@@ -1081,8 +1087,8 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     }
     let phase1Retries = 0;
     const maxPhase1Retries = 3;
-    let cdpFetchTemporarilyDisabled = false;
-    let localInterceptionTemporarilyDisabled = false;
+    cdpFetchTemporarilyDisabled = false;
+    localInterceptionTemporarilyDisabled = false;
 
     while (phase1Retries <= maxPhase1Retries) {
       try {
@@ -1117,22 +1123,20 @@ async function expandGplinks(shortlinkUrl, options = {}) {
         // or request interception blocked a sub-resource in the redirect chain.
         if (navErr.message.includes('ERR_BLOCKED_BY_CLIENT') && phase1Retries < maxPhase1Retries) {
           phase1Retries++;
-          const retryDelay = 2000 + (phase1Retries * 1000); // Progressive: 3s, 4s, 5s
+          const retryDelay = 1500 + (phase1Retries * 1000); // Progressive: 2.5s, 3.5s, 4.5s
 
-          // On the final retry: temporarily disable request interception so that
+          // Temporarily disable request interception so that
           // GPlinks' ad-blocker detection probes pass through 100% unblocked
-          if (phase1Retries === maxPhase1Retries) {
-            log(`Phase 1: Final retry (${phase1Retries}/${maxPhase1Retries}) — temporarily disabling request interception to bypass ad-block detection`);
-            if (isScrapingBrowser && cdpClient) {
-              await cdpClient.send('Fetch.disable').catch(() => {});
-              cdpFetchTemporarilyDisabled = true;
-            } else if (!isScrapingBrowser) {
-              localInterceptionBypassed = true;
-              localInterceptionTemporarilyDisabled = true;
-            }
+          log(`Phase 1: ERR_BLOCKED_BY_CLIENT detected — temporarily disabling request interception to bypass ad-block detection (attempt ${phase1Retries + 1}/${maxPhase1Retries + 1})...`);
+          if (isScrapingBrowser && cdpClient) {
+            await cdpClient.send('Fetch.disable').catch(() => {});
+            cdpFetchTemporarilyDisabled = true;
+          } else if (!isScrapingBrowser) {
+            localInterceptionBypassed = true;
+            localInterceptionTemporarilyDisabled = true;
           }
 
-          log(`Phase 1: ERR_BLOCKED_BY_CLIENT detected, retrying navigation in ${retryDelay}ms (attempt ${phase1Retries + 1}/${maxPhase1Retries + 1})...`);
+          log(`Phase 1: Retrying navigation in ${retryDelay}ms...`);
           await new Promise(r => setTimeout(r, retryDelay));
           continue;
         }
@@ -1958,9 +1962,11 @@ async function expandGplinks(shortlinkUrl, options = {}) {
               }).catch(() => null);
 
               if (turnstileBox && elapsedP3 % 5000 < 2000) {
-                // CDP-level mouse click at the center of the Turnstile widget
-                log(`Clicking Turnstile widget at (${turnstileBox.x.toFixed(0)}, ${turnstileBox.y.toFixed(0)}) [${turnstileBox.sel}] size: ${turnstileBox.w.toFixed(0)}x${turnstileBox.h.toFixed(0)}`);
-                await page.mouse.click(turnstileBox.x, turnstileBox.y).catch(() => {});
+                // CDP-level mouse click on the Turnstile checkbox (approx 35px from left edge)
+                const clickX = turnstileBox.x - (turnstileBox.w / 2) + Math.min(35, turnstileBox.w * 0.15);
+                const clickY = turnstileBox.y;
+                log(`Clicking Turnstile checkbox at (${clickX.toFixed(0)}, ${clickY.toFixed(0)}) [${turnstileBox.sel}] size: ${turnstileBox.w.toFixed(0)}x${turnstileBox.h.toFixed(0)}`);
+                await page.mouse.click(clickX, clickY).catch(() => {});
                 await new Promise(r => setTimeout(r, 500));
               }
             } catch (_) {}
@@ -1971,7 +1977,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
               for (const f of frames) {
                 if (f.url().includes('cloudflare') || f.url().includes('turnstile') || f.url().includes('challenge')) {
                   // Try multiple selectors for different Turnstile versions
-                  const box = await f.$('input[type="checkbox"], .ctp-checkbox-label, #challenge-stage, .mark, .cb-lb, label, .spacer, body');
+                  const box = await f.$('input[type="checkbox"], .ctp-checkbox-label, #challenge-stage, .mark, .cb-lb, label');
                   if (box) {
                     await box.click().catch(() => {});
                     log('Attempted click on Turnstile element inside iframe (Local mode)');
