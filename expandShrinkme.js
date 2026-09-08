@@ -423,7 +423,14 @@ async function _expandShrinkmeOnce(shortlinkUrl, options = {}, attempt = 1) {
       proxyConfig = await bdPool.getValidatedProxyConfig(null, slotId, excludeAccountIds, 2, 2000, true);
     }
     if (!proxyConfig) {
-      throw new Error(`[ShrinkMe] All candidate proxy IPs belong to flagged proxy/hosting ASNs (WS Telecom / Liberty Global). Aborting click before AdLinkFly rejects credit.`);
+      // Fallback to proxies.txt if available
+      const fileProxy = getProxy(null, slotId, excludeAccountIds);
+      if (fileProxy && fileProxy.proxy) {
+        proxyConfig = fileProxy;
+        log(`[ShrinkMe] Using fallback proxy from ${fileProxy.source}`);
+      } else {
+        throw new Error(`[ShrinkMe] All candidate proxy IPs belong to flagged proxy/hosting ASNs (WS Telecom / Liberty Global). Aborting click before AdLinkFly rejects credit.`);
+      }
     } else {
       log(`[ShrinkMe] ⚡ Pre-flight proxy check PASSED in ${proxyConfig.preflight?.latencyMs || 0}ms [${proxyConfig.accountName}]`);
     }

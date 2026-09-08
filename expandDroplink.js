@@ -382,7 +382,14 @@ async function expandDroplink(shortlinkUrl, options = {}) {
       proxyConfig = await bdPool.getValidatedProxyConfig(null, slotId, excludeAccountIds, 2, 2000, true);
     }
     if (!proxyConfig) {
-      throw new Error(`[Droplink] All candidate proxy IPs belong to flagged proxy/hosting ASNs (WS Telecom / Liberty Global). Aborting click before AdLinkFly rejects credit.`);
+      // Fallback to proxies.txt if available
+      const fileProxy = getProxy(null, slotId, excludeAccountIds);
+      if (fileProxy && fileProxy.proxy) {
+        proxyConfig = fileProxy;
+        log(`[Droplink] Using fallback proxy from ${fileProxy.source}`);
+      } else {
+        throw new Error(`[Droplink] All candidate proxy IPs belong to flagged proxy/hosting ASNs (WS Telecom / Liberty Global). Aborting click before AdLinkFly rejects credit.`);
+      }
     } else {
       log(`[Droplink] ⚡ Pre-flight proxy check PASSED in ${proxyConfig.preflight?.latencyMs || 0}ms [${proxyConfig.accountName}]`);
     }

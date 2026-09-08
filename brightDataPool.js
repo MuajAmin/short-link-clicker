@@ -32,6 +32,11 @@ const accountHealth = new Map();
 const proxyValidationCache = new Map();
 const VALIDATION_CACHE_TTL_MS = 90 * 1000;
 
+// Registry for accounts whose ISP proxies returned flagged ASNs (e.g. Liberty Global, WS Telecom)
+// Cooldown of 30 minutes prevents repeatedly firing 2-cent validation requests to lumtest.com
+const flaggedAsnAccountCooldown = new Map();
+const FLAGGED_ASN_COOLDOWN_MS = 30 * 60 * 1000;
+
 /**
  * Parses and returns all configured Bright Data accounts from environment.
  * Auto-discovers accounts by scanning env vars for BRD_BROWSER_USERNAME patterns.
@@ -833,7 +838,8 @@ function swapPrimary(targetAccountId) {
 function resetAllHealth() {
   accountHealth.clear();
   proxyValidationCache.clear();
-  console.log('[bdPool] 🔄 All account health states and failover cooldowns have been reset.');
+  flaggedAsnAccountCooldown.clear();
+  console.log('[bdPool] 🔄 All account health states, ASN cooldowns, and failover states have been reset.');
 }
 
 /**
@@ -936,7 +942,28 @@ function validateProxy(proxy, timeoutMs = 5000) {
  */
 async function getValidatedProxyConfig(targetCountry = null, slotId = null, excludeAccountIds = [], maxAttempts = 3, timeoutMs = 2500, preferCleanAsn = false) {
   const currentExcludes = [...(Array.isArray(excludeAccountIds) ? excludeAccountIds : [excludeAccountIds])];
-  const flaggedAccountCounts = new Map();
+  const now = Date.now();
+
+  // Fast screening: If clean ASN is required, filter out accounts whose ISP pool is already known to be on flagged ASNs
+  if (preferCleanAsn) {
+    for (const [accId, timestamp] of flaggedAsnAccountCooldown.entries()) {
+      if (now - timestamp < FLAGGED_ASN_COOLDOWN_MS) {
+        if (!currentExcludes.includes(accId)) {
+          currentExcludes.push(accId);
+        }
+      } else {
+        flaggedAsnAccountCooldown.delete(accId);
+      }
+    }
+
+    // Check if any candidate accounts remain without flagged ASN cooldown
+    const accounts = getAccounts();
+    const available = accounts.filter(acc => !currentExcludes.includes(acc.id) && isAccountHealthy(acc));
+    if (available.length === 0) {
+      console.log(`[bdPool] ⚡ All candidate accounts currently in flagged ASN cooldown (30m). Skipping paid lumtest requests to preserve balance.`);
+      return null;
+    }
+  }
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const config = getProxyConfig(targetCountry, slotId, currentExcludes);
@@ -946,11 +973,16 @@ async function getValidatedProxyConfig(targetCountry = null, slotId = null, excl
 
     const cacheKey = config.accountId ? `acc_${config.accountId}` : `${config.proxy.host}:${config.proxy.port}`;
     const cached = proxyValidationCache.get(cacheKey);
-    const now = Date.now();
 
-    // When preferCleanAsn is true, ALWAYS validate the session live (takes ~500ms) because each session receives a distinct IP.
-    // Account-level caching only applies when clean ASN is not strictly required.
-    if (!preferCleanAsn && cached && (now - cached.timestamp) < VALIDATION_CACHE_TTL_MS) {
+    // If cached within TTL, use cache to save balance (avoids burning 2 cents per request)
+    if (cached && (now - cached.timestamp) < VALIDATION_CACHE_TTL_MS) {
+      if (preferCleanAsn && cached.isFlaggedAsn) {
+        if (config.accountId) {
+          flaggedAsnAccountCooldown.set(config.accountId, now);
+          currentExcludes.push(config.accountId);
+        }
+        continue;
+      }
       config.preflight = {
         validated: true,
         cached: true,
@@ -962,33 +994,34 @@ async function getValidatedProxyConfig(targetCountry = null, slotId = null, excl
 
     const testResult = await validateProxy(config.proxy, timeoutMs);
     if (testResult.alive) {
-      // If preferCleanAsn is true and IP is on known blocked proxy ASN
-      if (preferCleanAsn && testResult.isFlaggedAsn) {
-        console.log(`[bdPool] 🔄 Proxy IP ${testResult.data?.ip} belongs to flagged proxy ASN (${testResult.data?.asn?.org_name || 'WS Telecom'}). Retrying for clean residential/ISP IP (attempt ${attempt}/${maxAttempts})...`);
-
-        // If this account returned a flagged ASN twice consecutively, exclude it to force rotating to another account
-        if (config.accountId) {
-          const count = (flaggedAccountCounts.get(config.accountId) || 0) + 1;
-          flaggedAccountCounts.set(config.accountId, count);
-          if (count >= 2) {
-            console.log(`[bdPool] ⚠️ Account #${config.accountId} (${config.accountName}) repeatedly assigned flagged proxy IPs. Rotating to next available account...`);
-            currentExcludes.push(config.accountId);
-          }
-        }
-
-        if (attempt < maxAttempts) {
-          continue;
-        } else {
-          console.warn(`[bdPool] ⚠️ Exhausted ${maxAttempts} attempts seeking clean residential IP without flagged ASN. Aborting flagged proxy.`);
-          return null;
-        }
-      }
-
+      // Store in validation cache including ASN status
       proxyValidationCache.set(cacheKey, {
         timestamp: now,
         data: testResult.data,
-        latencyMs: testResult.latencyMs
+        latencyMs: testResult.latencyMs,
+        isFlaggedAsn: !!testResult.isFlaggedAsn
       });
+
+      // If preferCleanAsn is true and IP is on known blocked proxy ASN
+      if (preferCleanAsn && testResult.isFlaggedAsn) {
+        console.log(`[bdPool] ⚠️ Account #${config.accountId} (${config.accountName}) ISP IP ${testResult.data?.ip} is on flagged proxy ASN (${testResult.data?.asn?.org_name || 'WS Telecom'}). Putting account on 30m ASN cooldown to stop paid requests.`);
+
+        if (config.accountId) {
+          flaggedAsnAccountCooldown.set(config.accountId, now);
+          currentExcludes.push(config.accountId);
+        }
+
+        // Static ISP pools do not change IPs between retries within the same account.
+        // Check if any other accounts exist before attempting again.
+        const remaining = getAccounts().filter(acc => !currentExcludes.includes(acc.id) && isAccountHealthy(acc));
+        if (remaining.length === 0) {
+          console.warn(`[bdPool] ⚠️ No remaining accounts with clean ASN. Aborting click preflight without further paid requests.`);
+          return null;
+        }
+
+        continue;
+      }
+
       config.preflight = {
         validated: true,
         cached: false,
