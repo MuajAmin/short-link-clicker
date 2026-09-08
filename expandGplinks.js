@@ -572,13 +572,17 @@ async function expandGplinks(shortlinkUrl, options = {}) {
             }
 
             // 2. NEVER block: GPLinks core pages & essential scripts
-            if (url.includes('gplinks.co') || url.includes('gplinks.com')) {
+            if (url.includes('gplinks') || url.includes('gplink')) {
               if (type === 'media' || type === 'font') {
                 blockedRequestsCount++;
                 await cdpClient.send('Fetch.fulfillRequest', {
                   requestId,
                   responseCode: 200,
-                  responseHeaders: [{ name: 'Content-Type', value: 'application/octet-stream' }, { name: 'Content-Length', value: '0' }],
+                  responseHeaders: [
+                    { name: 'Content-Type', value: 'application/octet-stream' },
+                    { name: 'Content-Length', value: '0' },
+                    { name: 'Access-Control-Allow-Origin', value: '*' }
+                  ],
                   body: ''
                 }).catch(() => {});
                 return;
@@ -595,7 +599,11 @@ async function expandGplinks(shortlinkUrl, options = {}) {
               await cdpClient.send('Fetch.fulfillRequest', {
                 requestId,
                 responseCode: 200,
-                responseHeaders: [{ name: 'Content-Type', value: 'application/octet-stream' }, { name: 'Content-Length', value: '0' }],
+                responseHeaders: [
+                  { name: 'Content-Type', value: 'application/octet-stream' },
+                  { name: 'Content-Length', value: '0' },
+                  { name: 'Access-Control-Allow-Origin', value: '*' }
+                ],
                 body: ''
               }).catch(() => {});
               return;
@@ -618,7 +626,10 @@ async function expandGplinks(shortlinkUrl, options = {}) {
               await cdpClient.send('Fetch.fulfillRequest', {
                 requestId,
                 responseCode: 200,
-                responseHeaders: [{ name: 'Content-Type', value: 'application/javascript' }],
+                responseHeaders: [
+                  { name: 'Content-Type', value: 'application/javascript' },
+                  { name: 'Access-Control-Allow-Origin', value: '*' }
+                ],
                 body: Buffer.from(SMART_AD_SCRIPT_STUB).toString('base64')
               }).catch(() => {});
               return;
@@ -630,7 +641,10 @@ async function expandGplinks(shortlinkUrl, options = {}) {
               await cdpClient.send('Fetch.fulfillRequest', {
                 requestId,
                 responseCode: 200,
-                responseHeaders: [{ name: 'Content-Type', value: 'application/json' }],
+                responseHeaders: [
+                  { name: 'Content-Type', value: 'application/json' },
+                  { name: 'Access-Control-Allow-Origin', value: '*' }
+                ],
                 body: Buffer.from('{"status":"ok","success":true,"ads":[]}').toString('base64')
               }).catch(() => {});
               return;
@@ -643,23 +657,15 @@ async function expandGplinks(shortlinkUrl, options = {}) {
                 await cdpClient.send('Fetch.continueRequest', { requestId }).catch(() => {});
                 return;
               }
-              // Return 1x1 transparent GIF for ad pixels, block others
-              if (isAdDomain || isAdPattern || url.includes('pixel') || url.includes('beacon')) {
-                mockedRequestsCount++;
-                await cdpClient.send('Fetch.fulfillRequest', {
-                  requestId,
-                  responseCode: 200,
-                  responseHeaders: [{ name: 'Content-Type', value: 'image/gif' }],
-                  body: TRANSPARENT_1PX_GIF.toString('base64')
-                }).catch(() => {});
-                return;
-              }
-              // Return 1x1 GIF instead of failing (prevents ERR_BLOCKED_BY_CLIENT detection)
+              // Return 1x1 transparent GIF with CORS header (prevents ERR_BLOCKED_BY_CLIENT & adblock detection)
               mockedRequestsCount++;
               await cdpClient.send('Fetch.fulfillRequest', {
                 requestId,
                 responseCode: 200,
-                responseHeaders: [{ name: 'Content-Type', value: 'image/gif' }],
+                responseHeaders: [
+                  { name: 'Content-Type', value: 'image/gif' },
+                  { name: 'Access-Control-Allow-Origin', value: '*' }
+                ],
                 body: TRANSPARENT_1PX_GIF.toString('base64')
               }).catch(() => {});
               return;
@@ -667,12 +673,15 @@ async function expandGplinks(shortlinkUrl, options = {}) {
 
             // 9. Block third-party iframes with empty HTML (except Cloudflare/Turnstile)
             if (type === 'sub_frame' || type === 'iframe') {
-              if (!url.includes('cloudflare.com') && !url.includes('cloudflare.net') && !url.includes('turnstile') && !url.includes('gplinks.co') && !url.includes('gplinks.com')) {
+              if (!url.includes('cloudflare.com') && !url.includes('cloudflare.net') && !url.includes('turnstile') && !url.includes('gplinks') && !url.includes('gplink')) {
                 mockedRequestsCount++;
                 await cdpClient.send('Fetch.fulfillRequest', {
                   requestId,
                   responseCode: 200,
-                  responseHeaders: [{ name: 'Content-Type', value: 'text/html' }],
+                  responseHeaders: [
+                    { name: 'Content-Type', value: 'text/html' },
+                    { name: 'Access-Control-Allow-Origin', value: '*' }
+                  ],
                   body: Buffer.from('<!DOCTYPE html><html><head></head><body></body></html>').toString('base64')
                 }).catch(() => {});
                 return;
@@ -685,7 +694,10 @@ async function expandGplinks(shortlinkUrl, options = {}) {
               await cdpClient.send('Fetch.fulfillRequest', {
                 requestId,
                 responseCode: 200,
-                responseHeaders: [{ name: 'Content-Type', value: 'text/css' }],
+                responseHeaders: [
+                  { name: 'Content-Type', value: 'text/css' },
+                  { name: 'Access-Control-Allow-Origin', value: '*' }
+                ],
                 body: Buffer.from('').toString('base64')
               }).catch(() => {});
               return;
@@ -863,134 +875,153 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       /sponsor/i
     ];
 
+    let localInterceptionBypassed = false;
+    const LOCAL_CORS_HEADERS = {
+      'access-control-allow-origin': '*',
+      'access-control-allow-methods': 'GET, POST, OPTIONS, HEAD',
+      'access-control-allow-headers': '*'
+    };
+
     page.on('request', (req) => {
-      if (req.isInterceptResolutionHandled && req.isInterceptResolutionHandled()) return;
-      const type = req.resourceType();
-      const url = req.url().toLowerCase();
+      try {
+        if (req.isInterceptResolutionHandled && req.isInterceptResolutionHandled()) return;
 
-      // 0. NEVER block: Main document and navigation requests
-      const isNav = (typeof req.isNavigationRequest === 'function' && req.isNavigationRequest()) || type === 'document';
-      if (isNav) {
-        allowedRequestsCount++;
-        req.continue().catch(() => {});
-        return;
-      }
-
-      // 1. NEVER block: Cloudflare Turnstile & ALL Cloudflare resources
-      if (url.includes('cloudflare.com') || url.includes('cloudflare.net') || url.includes('turnstile') || url.includes('cf-beacon') || url.includes('cdn-cgi')) {
-        allowedRequestsCount++;
-        req.continue().catch(() => {});
-        return;
-      }
-
-      // 2. NEVER block: GPLinks core pages & essential scripts
-      if (url.includes('gplinks.co') || url.includes('gplinks.com')) {
-        if (type === 'media' || type === 'font') {
-          blockedRequestsCount++;
-          req.abort('failed').catch(() => {});
-          return;
-        }
-        allowedRequestsCount++;
-        req.continue().catch(() => {});
-        return;
-      }
-
-      // 3. Block ALL video/audio media and web fonts everywhere (huge data savings!)
-      if (type === 'media' || type === 'font') {
-        blockedRequestsCount++;
-        req.abort('failed').catch(() => {});
-        return;
-      }
-
-      // 4. Check if URL matches ad/tracker domains or patterns
-      const isAdDomain = BLOCKED_DOMAINS.some(domain => url.includes(domain));
-      const isAdPattern = BLOCKED_URL_PATTERNS.some(p => p.test(url));
-
-      // 5. Always permit WordPress shortlink flow plugin scripts and endpoints
-      if (url.includes('gpf') || url.includes('gplinks') || url.includes('jquery')) {
-        allowedRequestsCount++;
-        req.continue().catch(() => {});
-        return;
-      }
-
-      // 6. SMART MOCKING: For ad/tracker scripts, respond with HTTP 200 dummy script
-      // This prevents anti-adblocker onerror triggers while consuming 0 bytes of proxy bandwidth!
-      if (type === 'script') {
-        if (isAdDomain || isAdPattern) {
-          mockedRequestsCount++;
-          req.respond({
-            status: 200,
-            contentType: 'application/javascript',
-            body: SMART_AD_SCRIPT_STUB
-          });
-          return;
-        }
-      }
-
-      // 7. SMART MOCKING: For ad/tracker XHR or fetch, return 200 OK JSON
-      if (type === 'xhr' || type === 'fetch') {
-        if (isAdDomain || isAdPattern) {
-          mockedRequestsCount++;
-          req.respond({
-            status: 200,
-            contentType: 'application/json',
-            body: '{"status":"ok","success":true,"ads":[]}'
-          });
-          return;
-        }
-      }
-
-      // 8. SMART MOCKING: For ad tracking images/pixels, return 1x1 transparent GIF
-      if (type === 'image') {
-        if (url.includes('cloudflare') || url.includes('turnstile')) {
+        if (localInterceptionBypassed) {
           allowedRequestsCount++;
           req.continue().catch(() => {});
           return;
         }
-        if (isAdDomain || isAdPattern || url.includes('pixel') || url.includes('beacon')) {
-          mockedRequestsCount++;
-          req.respond({
-            status: 200,
-            contentType: 'image/gif',
-            body: TRANSPARENT_1PX_GIF
-          });
+
+        const type = req.resourceType();
+        const url = req.url().toLowerCase();
+
+        // 0. NEVER block: Main document and navigation requests
+        const isNav = (typeof req.isNavigationRequest === 'function' && req.isNavigationRequest()) || type === 'document';
+        if (isNav) {
+          allowedRequestsCount++;
+          req.continue().catch(() => {});
           return;
         }
-        // Block heavy article images directly (safe from anti-adblockers)
-        blockedRequestsCount++;
-        req.abort('failed').catch(() => {});
-        return;
-      }
 
-      // 9. Block third-party ad iframes (sub_frame) with an empty document (except Cloudflare/Turnstile)
-      if (type === 'sub_frame') {
-        if (!url.includes('cloudflare.com') && !url.includes('cloudflare.net') && !url.includes('turnstile') && !url.includes('gplinks.co') && !url.includes('gplinks.com')) {
-          mockedRequestsCount++;
-          req.respond({
-            status: 200,
-            contentType: 'text/html',
-            body: '<!DOCTYPE html><html><head></head><body></body></html>'
-          });
+        // 1. NEVER block: Cloudflare Turnstile & ALL Cloudflare resources
+        if (url.includes('cloudflare.com') || url.includes('cloudflare.net') || url.includes('turnstile') || url.includes('cf-beacon') || url.includes('cdn-cgi')) {
+          allowedRequestsCount++;
+          req.continue().catch(() => {});
           return;
         }
-      }
 
-      // 10. Stylesheets: mock ad stylesheets with empty CSS
-      if (type === 'stylesheet') {
-        if (isAdDomain || url.includes('fonts.googleapis.com')) {
-          mockedRequestsCount++;
+        // 2. NEVER block: GPLinks core pages & essential scripts
+        if (url.includes('gplinks') || url.includes('gplink')) {
+          if (type === 'media' || type === 'font') {
+            blockedRequestsCount++;
+            req.respond({
+              status: 200,
+              headers: { ...LOCAL_CORS_HEADERS, 'content-type': 'application/octet-stream', 'content-length': '0' },
+              body: ''
+            }).catch(() => {});
+            return;
+          }
+          allowedRequestsCount++;
+          req.continue().catch(() => {});
+          return;
+        }
+
+        // 3. Mock ALL video/audio media and web fonts everywhere (huge data savings!)
+        if (type === 'media' || type === 'font') {
+          blockedRequestsCount++;
           req.respond({
             status: 200,
-            contentType: 'text/css',
+            headers: { ...LOCAL_CORS_HEADERS, 'content-type': 'application/octet-stream', 'content-length': '0' },
             body: ''
-          });
+          }).catch(() => {});
           return;
         }
-      }
+
+        // 4. Check if URL matches ad/tracker domains or patterns
+        const isAdDomain = BLOCKED_DOMAINS.some(domain => url.includes(domain));
+        const isAdPattern = BLOCKED_URL_PATTERNS.some(p => p.test(url));
+
+        // 5. Always permit WordPress shortlink flow plugin scripts and endpoints
+        if (url.includes('gpf') || url.includes('gplinks') || url.includes('jquery')) {
+          allowedRequestsCount++;
+          req.continue().catch(() => {});
+          return;
+        }
+
+        // 6. SMART MOCKING: For ad/tracker scripts, respond with HTTP 200 dummy script + CORS
+        if (type === 'script') {
+          if (isAdDomain || isAdPattern) {
+            mockedRequestsCount++;
+            req.respond({
+              status: 200,
+              headers: { ...LOCAL_CORS_HEADERS, 'content-type': 'application/javascript' },
+              body: SMART_AD_SCRIPT_STUB
+            }).catch(() => {});
+            return;
+          }
+        }
+
+        // 7. SMART MOCKING: For ad/tracker XHR or fetch, return 200 OK JSON + CORS
+        if (type === 'xhr' || type === 'fetch') {
+          if (isAdDomain || isAdPattern) {
+            mockedRequestsCount++;
+            req.respond({
+              status: 200,
+              headers: { ...LOCAL_CORS_HEADERS, 'content-type': 'application/json' },
+              body: '{"status":"ok","success":true,"ads":[]}'
+            }).catch(() => {});
+            return;
+          }
+        }
+
+        // 8. SMART MOCKING: For ad tracking images/pixels, return 1x1 transparent GIF + CORS
+        if (type === 'image') {
+          if (url.includes('cloudflare') || url.includes('turnstile')) {
+            allowedRequestsCount++;
+            req.continue().catch(() => {});
+            return;
+          }
+          mockedRequestsCount++;
+          req.respond({
+            status: 200,
+            headers: { ...LOCAL_CORS_HEADERS, 'content-type': 'image/gif' },
+            body: TRANSPARENT_1PX_GIF
+          }).catch(() => {});
+          return;
+        }
+
+        // 9. Block third-party ad iframes (sub_frame) with an empty document (except Cloudflare/Turnstile)
+        if (type === 'sub_frame') {
+          if (!url.includes('cloudflare.com') && !url.includes('cloudflare.net') && !url.includes('turnstile') && !url.includes('gplinks') && !url.includes('gplink')) {
+            mockedRequestsCount++;
+            req.respond({
+              status: 200,
+              headers: { ...LOCAL_CORS_HEADERS, 'content-type': 'text/html' },
+              body: '<!DOCTYPE html><html><head></head><body></body></html>'
+            }).catch(() => {});
+            return;
+          }
+        }
+
+        // 10. Stylesheets: mock ad stylesheets with empty CSS + CORS
+        if (type === 'stylesheet') {
+          if (isAdDomain || url.includes('fonts.googleapis.com')) {
+            mockedRequestsCount++;
+            req.respond({
+              status: 200,
+              headers: { ...LOCAL_CORS_HEADERS, 'content-type': 'text/css' },
+              body: ''
+            }).catch(() => {});
+            return;
+          }
+        }
 
         allowedRequestsCount++;
         req.continue().catch(() => {});
-      });
+      } catch (_) {
+        try { req.continue().catch(() => {}); } catch (_) {}
+      }
+    });
     }
 
     // Intercept rogue ad popups and close them gracefully
@@ -1049,7 +1080,10 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       await page.setExtraHTTPHeaders({ 'Referer': organicReferer }).catch(() => {});
     }
     let phase1Retries = 0;
-    const maxPhase1Retries = 2;
+    const maxPhase1Retries = 3;
+    let cdpFetchTemporarilyDisabled = false;
+    let localInterceptionTemporarilyDisabled = false;
+
     while (phase1Retries <= maxPhase1Retries) {
       try {
         await page.goto(gateBypassUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
@@ -1057,12 +1091,49 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       } catch (navErr) {
         log('Phase 1 goto notice:', navErr.message);
 
+        // Check if the page already navigated past GPlinks into the redirect chain
+        // despite any navigation notice or sub-resource error (e.g. ERR_BLOCKED_BY_CLIENT)
+        const curUrl = page.url();
+        const isWarmingDomain = curUrl.includes('duckduckgo.com') ||
+                                curUrl.includes('news.ycombinator.com') ||
+                                curUrl.includes('wikipedia.org') ||
+                                curUrl.includes('google.com') ||
+                                curUrl.includes('youtube.com') ||
+                                curUrl.includes('reddit.com');
+        const isPastGplinks = curUrl &&
+                              !curUrl.includes('about:blank') &&
+                              !curUrl.startsWith('chrome-error://') &&
+                              !curUrl.includes('gplinks') &&
+                              !curUrl.includes('gplink') &&
+                              curUrl !== gateBypassUrl &&
+                              !isWarmingDomain;
+
+        if (isPastGplinks) {
+          log(`Phase 1: Navigation notice but page already redirected to: ${curUrl} — continuing`);
+          break;
+        }
+
         // ERR_BLOCKED_BY_CLIENT during navigation means ad-block detection triggered
-        // Retry with a short delay to let the page settle
+        // or request interception blocked a sub-resource in the redirect chain.
         if (navErr.message.includes('ERR_BLOCKED_BY_CLIENT') && phase1Retries < maxPhase1Retries) {
           phase1Retries++;
-          log(`Phase 1: ERR_BLOCKED_BY_CLIENT detected, retrying navigation (attempt ${phase1Retries + 1})...`);
-          await new Promise(r => setTimeout(r, 2000));
+          const retryDelay = 2000 + (phase1Retries * 1000); // Progressive: 3s, 4s, 5s
+
+          // On the final retry: temporarily disable request interception so that
+          // GPlinks' ad-blocker detection probes pass through 100% unblocked
+          if (phase1Retries === maxPhase1Retries) {
+            log(`Phase 1: Final retry (${phase1Retries}/${maxPhase1Retries}) — temporarily disabling request interception to bypass ad-block detection`);
+            if (isScrapingBrowser && cdpClient) {
+              await cdpClient.send('Fetch.disable').catch(() => {});
+              cdpFetchTemporarilyDisabled = true;
+            } else if (!isScrapingBrowser) {
+              localInterceptionBypassed = true;
+              localInterceptionTemporarilyDisabled = true;
+            }
+          }
+
+          log(`Phase 1: ERR_BLOCKED_BY_CLIENT detected, retrying navigation in ${retryDelay}ms (attempt ${phase1Retries + 1}/${maxPhase1Retries + 1})...`);
+          await new Promise(r => setTimeout(r, retryDelay));
           continue;
         }
 
@@ -1070,20 +1141,34 @@ async function expandGplinks(shortlinkUrl, options = {}) {
         if (latestIpInfo && latestIpInfo.error) {
           throw new Error(`Proxy error: ${latestIpInfo.error}`);
         }
-        const cur = page.url();
-        const isWarmingDomain = cur.includes('duckduckgo.com') ||
-                                cur.includes('news.ycombinator.com') ||
-                                cur.includes('wikipedia.org') ||
-                                cur.includes('google.com') ||
-                                cur.includes('youtube.com') ||
-                                cur.includes('reddit.com');
-        if (!cur.includes('about:blank') && !cur.startsWith('chrome-error://') && cur !== gateBypassUrl && !isWarmingDomain) {
-          log('Page already in redirect chain despite goto event error:', cur);
+
+        if (curUrl && !curUrl.includes('about:blank') && !curUrl.startsWith('chrome-error://') && curUrl !== gateBypassUrl && !isWarmingDomain) {
+          log('Page already in redirect chain despite goto event error:', curUrl);
           break;
         } else {
           throw navErr;
         }
       }
+    }
+
+    // Re-enable request interception if it was disabled for the final retry
+    if (cdpFetchTemporarilyDisabled && cdpClient && isScrapingBrowser) {
+      try {
+        await cdpClient.send('Fetch.enable', {
+          patterns: [
+            { requestStage: 'Request' },
+            { requestStage: 'Response' }
+          ],
+          handleAuthRequests: false
+        });
+        log('[BW-Save] CDP Fetch interception re-enabled after ERR_BLOCKED_BY_CLIENT recovery');
+      } catch (reEnableErr) {
+        log('[BW-Save] Failed to re-enable CDP Fetch (non-fatal):', reEnableErr.message);
+      }
+    }
+    if (localInterceptionTemporarilyDisabled && !isScrapingBrowser) {
+      localInterceptionBypassed = false;
+      log('[BW-Save] Local request interception re-enabled after ERR_BLOCKED_BY_CLIENT recovery');
     }
 
     // Clear extra HTTP headers so subsequent hops generate natural referrers

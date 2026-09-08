@@ -330,12 +330,18 @@ async function expandOuo(shortlinkUrl, options = {}) {
           }
         }
 
-        // 3. Block ALL media (video/audio streams) and fonts completely
+        // 3. Mock ALL media (video/audio streams) and fonts (0 bandwidth + safe from adblock detectors)
         const isMediaStream = reqUrl.includes('.mp4') || reqUrl.includes('.webm') || reqUrl.includes('.m3u8') || reqUrl.includes('.ts');
         if (resType === 'media' || resType === 'font' || isMediaStream) {
-          await cdpSession.send('Fetch.failRequest', {
+          await cdpSession.send('Fetch.fulfillRequest', {
             requestId,
-            errorReason: 'BlockedByClient'
+            responseCode: 200,
+            responseHeaders: [
+              { name: 'Content-Type', value: 'application/octet-stream' },
+              { name: 'Content-Length', value: '0' },
+              { name: 'Access-Control-Allow-Origin', value: '*' }
+            ],
+            body: ''
           }).catch(() => {});
           return;
         }
@@ -348,7 +354,10 @@ async function expandOuo(shortlinkUrl, options = {}) {
           await cdpSession.send('Fetch.fulfillRequest', {
             requestId,
             responseCode: 200,
-            responseHeaders: [{ name: 'Content-Type', value: 'application/javascript' }],
+            responseHeaders: [
+              { name: 'Content-Type', value: 'application/javascript' },
+              { name: 'Access-Control-Allow-Origin', value: '*' }
+            ],
             body: Buffer.from(SMART_AD_SCRIPT_STUB).toString('base64')
           }).catch(() => {});
           return;
@@ -359,7 +368,10 @@ async function expandOuo(shortlinkUrl, options = {}) {
           await cdpSession.send('Fetch.fulfillRequest', {
             requestId,
             responseCode: 200,
-            responseHeaders: [{ name: 'Content-Type', value: 'application/json' }],
+            responseHeaders: [
+              { name: 'Content-Type', value: 'application/json' },
+              { name: 'Access-Control-Allow-Origin', value: '*' }
+            ],
             body: Buffer.from('{"status":"ok","success":true}').toString('base64')
           }).catch(() => {});
           return;
@@ -367,19 +379,15 @@ async function expandOuo(shortlinkUrl, options = {}) {
 
         // 6. Block/mock images (except Cloudflare/Turnstile)
         if (resType === 'image') {
-          if (isAdDomain || isAdPattern || reqUrl.includes('pixel') || reqUrl.includes('beacon')) {
-            await cdpSession.send('Fetch.fulfillRequest', {
-              requestId,
-              responseCode: 200,
-              responseHeaders: [{ name: 'Content-Type', value: 'image/gif' }],
-              body: TRANSPARENT_1PX_GIF.toString('base64')
-            }).catch(() => {});
-            return;
-          }
-          // Block non-turnstile decorative/ad images
-          await cdpSession.send('Fetch.failRequest', {
+          // Return 1x1 transparent GIF (prevents ERR_BLOCKED_BY_CLIENT & anti-adblock detection)
+          await cdpSession.send('Fetch.fulfillRequest', {
             requestId,
-            errorReason: 'BlockedByClient'
+            responseCode: 200,
+            responseHeaders: [
+              { name: 'Content-Type', value: 'image/gif' },
+              { name: 'Access-Control-Allow-Origin', value: '*' }
+            ],
+            body: TRANSPARENT_1PX_GIF.toString('base64')
           }).catch(() => {});
           return;
         }

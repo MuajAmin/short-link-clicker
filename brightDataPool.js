@@ -17,6 +17,7 @@ const http = require('http');
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
+require('dotenv').config({ path: path.join(__dirname, '.env') });
 
 // .env file path for persistence
 const ENV_FILE = path.join(__dirname, '.env');
@@ -867,9 +868,13 @@ function validateProxy(proxy, timeoutMs = 5000) {
         if (res.statusCode < 400) {
           try {
             const parsed = JSON.parse(data);
-            resolve({ alive: true, data: parsed, latencyMs, statusCode: res.statusCode });
+            const asnum = parsed.asn ? parsed.asn.asnum : null;
+            const orgName = parsed.asn ? parsed.asn.org_name : '';
+            const isFlaggedAsn = asnum === 209372 || asnum === 213541 || /ws telecom/i.test(orgName);
+            parsed.isFlaggedAsn = isFlaggedAsn;
+            resolve({ alive: true, data: parsed, latencyMs, statusCode: res.statusCode, isFlaggedAsn });
           } catch (_) {
-            resolve({ alive: true, data: null, latencyMs, statusCode: res.statusCode });
+            resolve({ alive: true, data: null, latencyMs, statusCode: res.statusCode, isFlaggedAsn: false });
           }
         } else {
           const errMsg = res.headers['x-brd-err-msg'] || res.headers['x-brd-error'] || data.trim() || `HTTP ${res.statusCode}`;
@@ -901,9 +906,10 @@ function validateProxy(proxy, timeoutMs = 5000) {
  * @param {number[]} [excludeAccountIds=[]]
  * @param {number} [maxAttempts=3]
  * @param {number} [timeoutMs=4500]
+ * @param {boolean} [preferCleanAsn=false]
  * @returns {Promise<object|null>} Validated proxy config or null
  */
-async function getValidatedProxyConfig(targetCountry = null, slotId = null, excludeAccountIds = [], maxAttempts = 3, timeoutMs = 4500) {
+async function getValidatedProxyConfig(targetCountry = null, slotId = null, excludeAccountIds = [], maxAttempts = 3, timeoutMs = 4500, preferCleanAsn = false) {
   const currentExcludes = [...(Array.isArray(excludeAccountIds) ? excludeAccountIds : [excludeAccountIds])];
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -918,17 +924,25 @@ async function getValidatedProxyConfig(targetCountry = null, slotId = null, excl
 
     // Return cached validation if tested within VALIDATION_CACHE_TTL_MS (90s)
     if (cached && (now - cached.timestamp) < VALIDATION_CACHE_TTL_MS) {
-      config.preflight = {
-        validated: true,
-        cached: true,
-        data: cached.data,
-        latencyMs: cached.latencyMs
-      };
-      return config;
+      if (!preferCleanAsn || !cached.data?.isFlaggedAsn) {
+        config.preflight = {
+          validated: true,
+          cached: true,
+          data: cached.data,
+          latencyMs: cached.latencyMs
+        };
+        return config;
+      }
     }
 
     const testResult = await validateProxy(config.proxy, timeoutMs);
     if (testResult.alive) {
+      // If preferCleanAsn is true and IP is on known blocked proxy ASN, retry with fresh session if attempts remain
+      if (preferCleanAsn && testResult.isFlaggedAsn && attempt < maxAttempts) {
+        console.log(`[bdPool] 🔄 Proxy IP ${testResult.data?.ip} belongs to flagged proxy ASN (${testResult.data?.asn?.org_name || 'WS Telecom'}). Retrying for clean residential/ISP IP (attempt ${attempt}/${maxAttempts})...`);
+        continue;
+      }
+
       proxyValidationCache.set(cacheKey, {
         timestamp: now,
         data: testResult.data,

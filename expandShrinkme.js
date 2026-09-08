@@ -18,6 +18,7 @@
 
 const fs = require('fs');
 const path = require('path');
+require('dotenv').config({ path: path.join(__dirname, '.env') });
 const http = require('http');
 const https = require('https');
 const zlib = require('zlib');
@@ -366,7 +367,11 @@ async function expandShrinkme(shortlinkUrl, options = {}) {
         err.message.includes('Cloudflare challenge page') ||
         err.message.includes('timed out') ||
         err.message.includes('socket hang up') ||
-        err.message.includes('ECONNRESET')
+        err.message.includes('ECONNRESET') ||
+        err.message.includes('rejected earning credit') ||
+        err.message.includes('without Earn') ||
+        err.message.includes('because proxy') ||
+        err.message.includes('not unique')
       );
       if (isRetryable && attempt < maxAttempts) {
         if (options.debug) {
@@ -400,7 +405,7 @@ async function _expandShrinkmeOnce(shortlinkUrl, options = {}, attempt = 1) {
   const excludeAccountIds = options.excludeAccountIds || [];
   let proxyConfig = options.proxy;
   if (!proxyConfig) {
-    proxyConfig = await bdPool.getValidatedProxyConfig(options.country || null, slotId, excludeAccountIds, 3, 5000);
+    proxyConfig = await bdPool.getValidatedProxyConfig(options.country || null, slotId, excludeAccountIds, 3, 5000, true);
     if (!proxyConfig) {
       log(`[ShrinkMe] ⚠️ Pre-flight validation failed for all candidates; falling back to standard selection.`);
       proxyConfig = getProxy(options.country || null, slotId, excludeAccountIds);
@@ -671,6 +676,12 @@ async function _expandShrinkmeOnce(shortlinkUrl, options = {}, attempt = 1) {
 
   if (jsonResult.status !== 'success' || !jsonResult.url) {
     throw new Error(`ShrinkMe error: ${jsonResult.message || 'Unknown response'}`);
+  }
+
+  // CRITICAL: Validate earning credit. ShrinkMe returns "Go without Earn because Not unique" or proxy rejection
+  const msg = (jsonResult.message || '').toLowerCase();
+  if (msg.includes('without earn') || msg.includes('not unique') || msg.includes('because proxy') || !msg.includes('earning')) {
+    throw new Error(`ShrinkMe rejected earning credit: "${jsonResult.message}" (Proxy or duplicate IP)`);
   }
 
   const destinationUrl = jsonResult.url;

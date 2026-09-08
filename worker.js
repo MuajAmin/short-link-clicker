@@ -802,15 +802,23 @@ async function runSlot(slotId) {
             firstErr.message.includes('ERR_BLOCKED_BY_CLIENT') ||
             firstErr.message.includes('Browser failed to connect') ||
             firstErr.message.includes('Failed to resolve valid external destination URL from ouo') ||
-            firstErr.message.includes('got "https://ouo.io/')
+            firstErr.message.includes('got "https://ouo.io/') ||
+            firstErr.message.includes('rejected earning credit') ||
+            firstErr.message.includes('without Earn') ||
+            firstErr.message.includes('because proxy') ||
+            firstErr.message.includes('not unique')
           );
           if (isRetryable && isRunning && !isPaused) {
-            // If Turnstile, ouo, or connection failed on this account/IP, avoid retrying with the same account
+            // If Turnstile, ouo, proxy flagged, or connection failed on this account/IP, avoid retrying with the same account
             if (firstErr.message.includes('Turnstile solver failed') ||
                 firstErr.message.includes('resolve_fail') ||
                 firstErr.message.includes('ERR_BLOCKED_BY_CLIENT') ||
                 firstErr.message.includes('Failed to resolve valid external destination URL from ouo') ||
-                firstErr.message.includes('got "https://ouo.io/')) {
+                firstErr.message.includes('got "https://ouo.io/') ||
+                firstErr.message.includes('rejected earning credit') ||
+                firstErr.message.includes('without Earn') ||
+                firstErr.message.includes('because proxy') ||
+                firstErr.message.includes('not unique')) {
               let badAccountId = expandContext.proxyDetails ? expandContext.proxyDetails.accountId : null;
               if (!badAccountId) {
                 const accMatch = firstErr.message.match(/Account #(\d+)/i);

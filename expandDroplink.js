@@ -16,6 +16,7 @@
 
 const fs = require('fs');
 const path = require('path');
+require('dotenv').config({ path: path.join(__dirname, '.env') });
 const http = require('http');
 const https = require('https');
 const zlib = require('zlib');
@@ -363,7 +364,7 @@ async function expandDroplink(shortlinkUrl, options = {}) {
   const excludeAccountIds = options.excludeAccountIds || [];
   let proxyConfig = options.proxy;
   if (!proxyConfig) {
-    proxyConfig = await bdPool.getValidatedProxyConfig(options.country || null, slotId, excludeAccountIds, 3, 5000);
+    proxyConfig = await bdPool.getValidatedProxyConfig(options.country || null, slotId, excludeAccountIds, 3, 5000, true);
     if (!proxyConfig) {
       log(`[Droplink] ⚠️ Pre-flight validation failed for all candidates; falling back to standard selection.`);
       proxyConfig = getProxy(options.country || null, slotId, excludeAccountIds);
@@ -592,13 +593,13 @@ async function expandDroplink(shortlinkUrl, options = {}) {
     postParams.append(m[1], m[2]);
   }
 
-  // Extract timer / wait time (default 3-4s in AdLinkFly)
+  // Extract timer / wait time (AdLinkFly uses 5s countdown on banner-page)
   const counterMatch = droplinkPageRes.body.match(/"counter_value"\s*:\s*"(\d+)"/);
-  const waitSeconds = counterMatch ? parseInt(counterMatch[1], 10) : 3;
-  const rawWaitMs = Math.max(3000, (waitSeconds + 0.5) * 1000);
-  // Stochastic jitter (±20%) to break predictable timer loops
-  const waitJitter = Math.floor(rawWaitMs * (Math.random() * 0.4 - 0.2));
-  const waitMs = Math.max(2500, rawWaitMs + waitJitter);
+  const waitSeconds = counterMatch ? parseInt(counterMatch[1], 10) : 5;
+  const baseWaitMs = Math.max(5000, (waitSeconds + 1) * 1000);
+  // Human-like jitter (+500ms to 1800ms) to ensure server time_diff check passes
+  const waitJitter = Math.floor(Math.random() * 1300 + 500);
+  const waitMs = baseWaitMs + waitJitter;
 
   log(`⏳ Waiting ${(waitMs / 1000).toFixed(1)}s (AdLinkFly timer counter + jitter)...`);
   await new Promise(resolve => setTimeout(resolve, waitMs));
@@ -628,6 +629,12 @@ async function expandDroplink(shortlinkUrl, options = {}) {
 
   if (jsonResult.status !== 'success' || !jsonResult.url) {
     throw new Error(`Droplink error: ${jsonResult.message || 'Unknown response'}`);
+  }
+
+  // CRITICAL: Validate earning credit. Droplink returns "Go without Earn because proxy" or "Go without Earn because Not unique"
+  const msg = (jsonResult.message || '').toLowerCase();
+  if (msg.includes('without earn') || msg.includes('because proxy') || msg.includes('not unique') || !msg.includes('earning')) {
+    throw new Error(`Droplink rejected earning credit: "${jsonResult.message}" (Proxy or duplicate IP)`);
   }
 
   const destinationUrl = jsonResult.url;
