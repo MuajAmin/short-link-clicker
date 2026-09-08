@@ -589,9 +589,22 @@ function getAvailableCountriesList() {
   return raw.split(',').map(c => c.trim().toLowerCase()).filter(Boolean);
 }
 
-function allocateCountryForSlot(slotId) {
-  const all = getAvailableCountriesList();
+const TIER1_RESIDENTIAL_COUNTRIES = ['us', 'gb', 'de', 'ca', 'au', 'fr', 'nl', 'es', 'it'];
+
+function allocateCountryForSlot(slotId, currentLink = '') {
+  let all = getAvailableCountriesList();
   if (all.length === 0) return null;
+
+  // For Droplink & ShrinkMe (which strictly enforce unique residential IP reputation),
+  // prioritize Tier-1 countries with massive residential ISP subnet pools
+  const isAdLinkFly = currentLink && (isDroplink(currentLink) || isShrinkme(currentLink));
+  if (isAdLinkFly) {
+    const tier1 = all.filter(c => TIER1_RESIDENTIAL_COUNTRIES.includes(c));
+    if (tier1.length > 0) {
+      all = tier1;
+    }
+  }
+
   if (all.length === 1) return all[0];
 
   // Currently occupied countries by other active slots
@@ -684,7 +697,7 @@ async function runSlot(slotId) {
     slot.mode = slotEngineMode;
 
     // Allocate an anti-collision country exclusively for this slot
-    let targetCountry = allocateCountryForSlot(slotId);
+    let targetCountry = allocateCountryForSlot(slotId, currentLink);
     const otherActiveList = [...activeSlotCountries.entries()]
       .filter(([id]) => id !== slotId)
       .map(([id, c]) => `Slot #${id}:${c.toUpperCase()}`)
@@ -862,7 +875,7 @@ async function runSlot(slotId) {
                 ip: retryEngine === 'Browser API' ? 'ScrapingBrowser' : 'Pending...'
               }
             };
-            targetCountry = allocateCountryForSlot(slotId);
+            targetCountry = allocateCountryForSlot(slotId, currentLink);
             expandOutput = await attemptExpand(targetCountry, retryModeArg);
           } else {
             throw firstErr;

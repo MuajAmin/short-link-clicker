@@ -869,8 +869,9 @@ function validateProxy(proxy, timeoutMs = 5000) {
           try {
             const parsed = JSON.parse(data);
             const asnum = parsed.asn ? parsed.asn.asnum : null;
-            const orgName = parsed.asn ? parsed.asn.org_name : '';
-            const isFlaggedAsn = asnum === 209372 || asnum === 213541 || /ws telecom/i.test(orgName);
+            const FLAGGED_ORGS_REGEX = /ws telecom|m247|leaseweb|ovh|digitalocean|linode|hetzner|vultr|choopa|datacamp|contabo|hostinger|upcloud|cogent/i;
+            const FLAGGED_ASNS = new Set([209372, 213541, 9009, 16276, 14061, 20473, 60068, 24940, 63949, 51167, 202053]);
+            const isFlaggedAsn = FLAGGED_ASNS.has(asnum) || FLAGGED_ORGS_REGEX.test(orgName);
             parsed.isFlaggedAsn = isFlaggedAsn;
             resolve({ alive: true, data: parsed, latencyMs, statusCode: res.statusCode, isFlaggedAsn });
           } catch (_) {

@@ -188,17 +188,25 @@ function makeRequest(targetUrl, options = {}, proxyAgent = null, tracker = { byt
     const ua = options.uaConfig || currentSessionUa;
     const geoHeaders = getHttpGeoHeaders(options.country || currentSessionCountry);
 
+    const isAjax = options.isAjax || (options.headers && options.headers['X-Requested-With'] === 'XMLHttpRequest');
+    const defaultDest = isAjax ? 'empty' : 'document';
+    const defaultMode = isAjax ? 'cors' : 'navigate';
+    const defaultSite = isAjax ? 'same-origin' : 'cross-site';
+    const defaultAccept = isAjax
+      ? 'application/json, text/javascript, */*; q=0.01'
+      : 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8';
+
     const reqHeaders = Object.assign({
       'User-Agent': ua.userAgent,
-      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+      'Accept': defaultAccept,
       'Accept-Language': geoHeaders['Accept-Language'],
       'Accept-Encoding': 'gzip, deflate, br',
       'Sec-Ch-Ua': ua.secChUa,
       'Sec-Ch-Ua-Mobile': ua.secChUaMobile || '?0',
       'Sec-Ch-Ua-Platform': ua.secChUaPlatform,
-      'Sec-Fetch-Dest': 'document',
-      'Sec-Fetch-Mode': 'navigate',
-      'Sec-Fetch-Site': 'cross-site'
+      'Sec-Fetch-Dest': defaultDest,
+      'Sec-Fetch-Mode': defaultMode,
+      'Sec-Fetch-Site': defaultSite
     }, options.headers || {});
 
     // Strip internal proxy headers before transmitting to target
@@ -651,9 +659,15 @@ async function _expandShrinkmeOnce(shortlinkUrl, options = {}, attempt = 1) {
   const goReferer = referrerSession.getReferrer();
   log(`[Final Step] POSTing form to ${goAction}... (Referer: ${goReferer || 'direct'})`);
   const goPayload = postParams.toString();
+  const goOrigin = new URL(goAction).origin;
   const goHeaders = {
+    'Accept': 'application/json, text/javascript, */*; q=0.01',
+    'Origin': goOrigin,
     'X-Requested-With': 'XMLHttpRequest',
     'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+    'Sec-Fetch-Dest': 'empty',
+    'Sec-Fetch-Mode': 'cors',
+    'Sec-Fetch-Site': 'same-origin',
     'Cookie': mrproCookieJar.getCookieString()
   };
   if (goReferer) {
@@ -662,6 +676,7 @@ async function _expandShrinkmeOnce(shortlinkUrl, options = {}, attempt = 1) {
   const goRes = await makeRequest(goAction, {
     method: 'POST',
     body: goPayload,
+    isAjax: true,
     headers: goHeaders
   }, proxyAgent, tracker);
 
