@@ -169,6 +169,7 @@ function getScrapingBrowserConfig(targetCountry = null, slotId = null, excludeAc
  * @returns {Promise<string|object>} final destination URL or result object
  */
 async function expandGplinks(shortlinkUrl, options = {}) {
+  const debug = options.debug ?? false;
   const slotId = options.slotId || null;
   const slotTag = slotId ? ` [Slot #${slotId}]` : '';
   const log = (...args) => {
