@@ -22,6 +22,7 @@ const https = require('https');
 const zlib = require('zlib');
 const { URL } = require('url');
 const { HttpsProxyAgent } = require('https-proxy-agent');
+const { SocksProxyAgent } = require('socks-proxy-agent');
 const { getRandomChromeUA } = require('./userAgent');
 const { getHttpGeoHeaders } = require('./geoSpoof');
 const { getRandomOrganicReferrer, ReferrerSession } = require('./referrer');
@@ -99,10 +100,38 @@ function getProxy(targetCountry = null, slotId = null, excludeAccountIds = []) {
 function fetchProxyIp(proxyAgent, proxyConfig) {
   return new Promise((resolve) => {
     if (!proxyConfig || !proxyConfig.proxy) {
-      return resolve({ ip: 'direct', country: 'DIRECT', countryCode: 'DIRECT' });
+      return resolve({ ip: 'direct', country: 'DIRECT', countryCode: 'DIRECT', latencyMs: 0 });
     }
 
     const startTime = Date.now();
+    const p = proxyConfig.proxy;
+    const isSocks = p.protocol && p.protocol.startsWith('socks');
+
+    if (isSocks && proxyAgent) {
+      const req = http.request('http://ip-api.com/json', { agent: proxyAgent, timeout: 8000 }, (res) => {
+        let data = '';
+        res.on('data', c => data += c);
+        res.on('end', () => {
+          try {
+            const json = JSON.parse(data);
+            resolve({
+              ip: json.query || 'unknown',
+              country: json.countryCode || json.country || proxyConfig.country || 'US',
+              countryCode: (json.countryCode || proxyConfig.country || 'US').toUpperCase(),
+              city: json.city || '',
+              latencyMs: Date.now() - startTime
+            });
+          } catch (_) {
+            resolve({ ip: 'unknown', country: proxyConfig.country || 'US', countryCode: proxyConfig.country || 'US', latencyMs: Date.now() - startTime });
+          }
+        });
+      });
+      req.on('error', () => resolve({ ip: 'error', country: proxyConfig.country || 'US', countryCode: proxyConfig.country || 'US', latencyMs: 0 }));
+      req.on('timeout', () => { req.destroy(); resolve({ ip: 'timeout', country: proxyConfig.country || 'US', countryCode: proxyConfig.country || 'US', latencyMs: 0 }); });
+      req.end();
+      return;
+    }
+
     const req = http.request({
       host: proxyConfig.proxy.host,
       port: proxyConfig.proxy.port,
@@ -373,6 +402,34 @@ async function expandDroplink(shortlinkUrl, options = {}) {
   const slotId = options.slotId || null;
   const excludeAccountIds = options.excludeAccountIds || [];
   let proxyConfig = options.proxy;
+
+  // Dedicated residential proxy for Droplink (RainProxy US Residential with Sticky Session)
+  const dedicatedDroplinkProxy = process.env.DROPLINK_PROXY || 'socks5h://uppbgtmc1ku-country-US:b6nemj67z5tj@resi-bridge-us.rainproxy.io:2222';
+  if (!proxyConfig && dedicatedDroplinkProxy) {
+    try {
+      const parsed = new URL(dedicatedDroplinkProxy);
+      const sessionId = `s${Date.now().toString(36)}${Math.random().toString(36).substring(2, 6)}`;
+      let username = decodeURIComponent(parsed.username || '');
+      // Append sticky session ID and 5m TTL so the IP remains consistent across all hops of a single click
+      if (username && !username.includes('-session-')) {
+        username = `${username}-session-${sessionId}-ttl-5m`;
+      }
+      proxyConfig = {
+        proxy: {
+          host: parsed.hostname,
+          port: parseInt(parsed.port, 10),
+          username: username,
+          password: decodeURIComponent(parsed.password || ''),
+          protocol: parsed.protocol.replace(':', '')
+        },
+        source: 'RainProxy Residential (US)',
+        country: 'US',
+        sessionId: sessionId
+      };
+      log(`[Droplink] ⚡ Using dedicated US residential proxy: ${proxyConfig.source} (Session: ${sessionId})`);
+    } catch (_) {}
+  }
+
   if (!proxyConfig) {
     // Attempt 1: Validate with requested country (Fast screening)
     proxyConfig = await bdPool.getValidatedProxyConfig(options.country || null, slotId, excludeAccountIds, 3, 2500, true);
@@ -397,8 +454,16 @@ async function expandDroplink(shortlinkUrl, options = {}) {
   let proxyAgent = null;
   if (proxyConfig && proxyConfig.proxy) {
     const p = proxyConfig.proxy;
-    const proxyUrl = `http://${p.username}:${p.password}@${p.host}:${p.port}`;
-    proxyAgent = new HttpsProxyAgent(proxyUrl);
+    const isSocks = p.protocol && p.protocol.startsWith('socks');
+    if (isSocks) {
+      const auth = p.username ? `${encodeURIComponent(p.username)}:${encodeURIComponent(p.password)}@` : '';
+      const socksUrl = `${p.protocol}://${auth}${p.host}:${p.port}`;
+      proxyAgent = new SocksProxyAgent(socksUrl);
+    } else {
+      const auth = p.username ? `${encodeURIComponent(p.username)}:${encodeURIComponent(p.password)}@` : '';
+      const proxyUrl = `http://${auth}${p.host}:${p.port}`;
+      proxyAgent = new HttpsProxyAgent(proxyUrl);
+    }
   }
 
   // Track network bandwidth
