@@ -1082,8 +1082,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     log(`Phase 1: Navigating to gate bypass URL: ${gateBypassUrl}`);
     const organicReferer = getRandomOrganicReferrer(gateBypassUrl);
     if (organicReferer && !isScrapingBrowser) {
-      log(`Phase 1: Setting organic referrer: ${organicReferer}`);
-      await page.setExtraHTTPHeaders({ 'Referer': organicReferer }).catch(() => {});
+      log(`Phase 1: Using organic referrer: ${organicReferer}`);
     }
     let phase1Retries = 0;
     const maxPhase1Retries = 3;
@@ -1092,7 +1091,11 @@ async function expandGplinks(shortlinkUrl, options = {}) {
 
     while (phase1Retries <= maxPhase1Retries) {
       try {
-        await page.goto(gateBypassUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
+        const gotoOptions = { waitUntil: 'domcontentloaded', timeout: 45000 };
+        if (organicReferer && !isScrapingBrowser) {
+          gotoOptions.referer = organicReferer;
+        }
+        await page.goto(gateBypassUrl, gotoOptions);
         break;
       } catch (navErr) {
         log('Phase 1 goto notice:', navErr.message);
@@ -1175,10 +1178,6 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       log('[BW-Save] Local request interception re-enabled after ERR_BLOCKED_BY_CLIENT recovery');
     }
 
-    // Clear extra HTTP headers so subsequent hops generate natural referrers
-    if (!isScrapingBrowser) {
-      await page.setExtraHTTPHeaders({}).catch(() => {});
-    }
 
     // Wait for the full redirect chain (GPLinks -> Publisher -> Article) to settle naturally
     const navStart = Date.now();
