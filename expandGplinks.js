@@ -1365,6 +1365,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
               if (btn) btn.scrollIntoView({ behavior: 'instant', block: 'center' });
             }).catch(() => {});
             await new Promise(r => setTimeout(r, 300));
+            try {
               const verifySelector = await page.evaluate(() => {
                 const selectors = ['.gpf-btn--verify', '.gpf-verify', 'button[class*="verify"]', 'a[class*="verify"]', '[data-action="verify"]'];
                 for (const s of selectors) {
