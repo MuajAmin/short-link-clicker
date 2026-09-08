@@ -871,9 +871,30 @@ function validateProxy(proxy, timeoutMs = 5000) {
             const asnum = parsed.asn ? parsed.asn.asnum : null;
             const orgName = parsed.asn ? (parsed.asn.org_name || '') : '';
             const ip = parsed.ip || '';
-            const isFlaggedSubnet = ip.startsWith('178.171.') || ip.startsWith('31.204.') || ip.startsWith('158.46.') || ip.startsWith('89.184.') || ip.startsWith('176.100.') || ip.startsWith('91.108.');
-            const FLAGGED_ORGS_REGEX = /ws telecom|e-light|m247|leaseweb|ovh|digitalocean|linode|hetzner|vultr|choopa|datacamp|contabo|hostinger|upcloud|cogent|colocrossing|fdcservers|quadranet|frantech|psychz|hivelocity/i;
-            const FLAGGED_ASNS = new Set([209372, 213541, 9009, 16276, 14061, 20473, 60068, 24940, 63949, 51167, 202053]);
+            const isFlaggedSubnet = ip.startsWith('178.171.') || ip.startsWith('31.204.') || ip.startsWith('158.46.') ||
+              ip.startsWith('89.184.') || ip.startsWith('176.100.') || ip.startsWith('91.108.') ||
+              ip.startsWith('80.255.') || ip.startsWith('176.117.') || ip.startsWith('66.17.') ||
+              ip.startsWith('185.246.') || ip.startsWith('185.97.') || ip.startsWith('80.243.') ||
+              ip.startsWith('85.28.') || ip.startsWith('95.214.');
+            const FLAGGED_ORGS_REGEX = /ws telecom|liberty global|bite lietuva|uab bite|e-light|m247|leaseweb|ovh|scaleway|worldstream|serverius|fastly|akamai|telecom inc|digitalocean|linode|hetzner|vultr|choopa|datacamp|contabo|hostinger|upcloud|cogent|colocrossing|fdcservers|quadranet|frantech|psychz|hivelocity|ip-projects|claranet|iomart|telehouse/i;
+            const FLAGGED_ASNS = new Set([
+              6830,    // Liberty Global Europe Holding B.V. (flagged by AdLinkFly in ES/DE)
+              199527,  // UAB Bite Lietuva
+              209372,  // WS Telecom Inc
+              213541,  // WS Telecom Inc
+              9009,    // M247 Europe SRL
+              16276,   // OVH SAS
+              14061,   // DigitalOcean
+              20473,   // Choopa / Vultr
+              60068,   // Datacamp
+              24940,   // Hetzner
+              63949,   // Linode / Akamai
+              51167,   // Contabo
+              202053,  // E-Light
+              13335,   // Cloudflare
+              16509,   // Amazon AWS
+              14618    // Amazon AWS
+            ]);
             const isFlaggedAsn = isFlaggedSubnet || FLAGGED_ASNS.has(asnum) || FLAGGED_ORGS_REGEX.test(orgName);
             parsed.isFlaggedAsn = isFlaggedAsn;
             resolve({ alive: true, data: parsed, latencyMs, statusCode: res.statusCode, isFlaggedAsn });
@@ -908,12 +929,12 @@ function validateProxy(proxy, timeoutMs = 5000) {
  * @param {string} [targetCountry=null]
  * @param {number|string} [slotId=null]
  * @param {number[]} [excludeAccountIds=[]]
- * @param {number} [maxAttempts=5]
- * @param {number} [timeoutMs=4500]
+ * @param {number} [maxAttempts=3]
+ * @param {number} [timeoutMs=2500]
  * @param {boolean} [preferCleanAsn=false]
  * @returns {Promise<object|null>} Validated proxy config or null
  */
-async function getValidatedProxyConfig(targetCountry = null, slotId = null, excludeAccountIds = [], maxAttempts = 5, timeoutMs = 4500, preferCleanAsn = false) {
+async function getValidatedProxyConfig(targetCountry = null, slotId = null, excludeAccountIds = [], maxAttempts = 3, timeoutMs = 2500, preferCleanAsn = false) {
   const currentExcludes = [...(Array.isArray(excludeAccountIds) ? excludeAccountIds : [excludeAccountIds])];
   const flaggedAccountCounts = new Map();
 

@@ -374,15 +374,15 @@ async function expandDroplink(shortlinkUrl, options = {}) {
   const excludeAccountIds = options.excludeAccountIds || [];
   let proxyConfig = options.proxy;
   if (!proxyConfig) {
-    // Attempt 1: Validate with requested country
-    proxyConfig = await bdPool.getValidatedProxyConfig(options.country || null, slotId, excludeAccountIds, 5, 5000, true);
-    // Attempt 2: If requested country yielded only flagged ASNs, try any Tier-1 residential pool
+    // Attempt 1: Validate with requested country (Fast screening)
+    proxyConfig = await bdPool.getValidatedProxyConfig(options.country || null, slotId, excludeAccountIds, 3, 2500, true);
+    // Attempt 2: If requested country yielded only flagged ASNs, try any clean residential pool
     if (!proxyConfig) {
-      log(`[Droplink] ⚠️ Country '${options.country || 'ANY'}' had only flagged ASNs. Retrying pre-flight across all Tier-1 pools...`);
-      proxyConfig = await bdPool.getValidatedProxyConfig(null, slotId, excludeAccountIds, 5, 5000, true);
+      log(`[Droplink] ⚠️ Country '${options.country || 'ANY'}' had only flagged ASNs. Retrying pre-flight across clean residential pools...`);
+      proxyConfig = await bdPool.getValidatedProxyConfig(null, slotId, excludeAccountIds, 2, 2000, true);
     }
     if (!proxyConfig) {
-      throw new Error(`[Droplink] All candidate proxy IPs belong to flagged proxy/hosting ASNs (WS Telecom). Aborting click before AdLinkFly rejects credit.`);
+      throw new Error(`[Droplink] All candidate proxy IPs belong to flagged proxy/hosting ASNs (WS Telecom / Liberty Global). Aborting click before AdLinkFly rejects credit.`);
     } else {
       log(`[Droplink] ⚡ Pre-flight proxy check PASSED in ${proxyConfig.preflight?.latencyMs || 0}ms [${proxyConfig.accountName}]`);
     }

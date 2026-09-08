@@ -590,18 +590,19 @@ function getAvailableCountriesList() {
 }
 
 const TIER1_RESIDENTIAL_COUNTRIES = ['us', 'gb', 'de', 'ca', 'au', 'fr', 'nl', 'es', 'it'];
+const ADLINKFLY_CLEAN_COUNTRIES = ['us', 'gb', 'ca', 'de', 'au', 'it', 'se'];
 
 function allocateCountryForSlot(slotId, currentLink = '') {
   let all = getAvailableCountriesList();
   if (all.length === 0) return null;
 
   // For Droplink & ShrinkMe (which strictly enforce unique residential IP reputation),
-  // prioritize Tier-1 countries with massive residential ISP subnet pools
+  // prioritize clean Tier-1 countries with unflagged residential ISP subnet pools
   const isAdLinkFly = currentLink && (isDroplink(currentLink) || isShrinkme(currentLink));
   if (isAdLinkFly) {
-    const tier1 = all.filter(c => TIER1_RESIDENTIAL_COUNTRIES.includes(c));
-    if (tier1.length > 0) {
-      all = tier1;
+    const cleanPool = all.filter(c => ADLINKFLY_CLEAN_COUNTRIES.includes(c));
+    if (cleanPool.length > 0) {
+      all = cleanPool;
     }
   }
 
@@ -854,8 +855,16 @@ async function runSlot(slotId) {
                 logWarning(`[Slot #${slotId}] Attempt failed on Account #${badAccountId}. Rotating to fresh account for retry...`);
               }
             }
-            logWarning(`[Slot #${slotId}] Attempt failed on ${currentLink} (${firstErr.message}). Retrying once with fresh session in 5s...`);
-            await slotSleep(slotId, 5000);
+            const isProxyIssue = firstErr.message && (
+              firstErr.message.includes('rejected earning credit') ||
+              firstErr.message.includes('without Earn') ||
+              firstErr.message.includes('because proxy') ||
+              firstErr.message.includes('not unique') ||
+              firstErr.message.includes('flagged proxy/hosting ASNs')
+            );
+            const retryPauseSec = isProxyIssue ? 1.5 : 5;
+            logWarning(`[Slot #${slotId}] Attempt failed on ${currentLink} (${firstErr.message}). Retrying once with fresh session in ${retryPauseSec}s...`);
+            await slotSleep(slotId, Math.round(retryPauseSec * 1000));
 
             // For Turnstile-protected links (GPLinks, Ouo), always stay on Scraping Browser with rotated account
             let retryEngine = initialEngine;
@@ -868,6 +877,9 @@ async function runSlot(slotId) {
               retryModeArg = 'scraping_browser';
             }
 
+            releaseCountryForSlot(slotId);
+            targetCountry = allocateCountryForSlot(slotId, currentLink);
+
             expandContext = {
               proxyDetails: {
                 country: targetCountry || 'ANY',
@@ -877,7 +889,6 @@ async function runSlot(slotId) {
                 ip: retryEngine === 'Browser API' ? 'ScrapingBrowser' : 'Pending...'
               }
             };
-            targetCountry = allocateCountryForSlot(slotId, currentLink);
             expandOutput = await attemptExpand(targetCountry, retryModeArg);
           } else {
             throw firstErr;
