@@ -463,26 +463,6 @@ async function expandGplinks(shortlinkUrl, options = {}) {
             const dataAd = el.getAttribute('data-ad-slot') || el.getAttribute('data-ad-client');
             return dataAd || AD_PATTERNS.some(p => id.includes(p) || cls.includes(p));
           }
-          const origOH = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight');
-          if (origOH && origOH.get) {
-            Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
-              get: makeNative(function offsetHeight() {
-                const r = origOH.get.call(this);
-                return (r === 0 && isAdElement(this)) ? 250 : r;
-              }, 'get offsetHeight'),
-              configurable: true
-            });
-          }
-          const origOW = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth');
-          if (origOW && origOW.get) {
-            Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
-              get: makeNative(function offsetWidth() {
-                const r = origOW.get.call(this);
-                return (r === 0 && isAdElement(this)) ? 728 : r;
-              }, 'get offsetWidth'),
-              configurable: true
-            });
-          }
         });
 
         // CDP Fetch-based interception: block/stub ads, images, fonts, media + strip proxy headers
@@ -1031,13 +1011,19 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     });
     }
 
-    // Intercept rogue ad popups and close them gracefully
+    // Intercept rogue ad popups and close them gracefully (preserve GPLinks target tabs)
     browser.on('targetcreated', async (target) => {
       try {
         if (target.type() === 'page') {
           const p = await target.page();
           if (p && p !== page) {
-            log('Closing rogue ad popup:', p.url());
+            const u = (p.url() || '').toLowerCase();
+            if (u.includes('gplinks.co') || u.includes('gplinks.com') || (publisherOrigin && u.startsWith(publisherOrigin))) {
+              log('Preserving valid navigation tab for GPLinks:', u);
+              page = p;
+              return;
+            }
+            log('Closing rogue ad popup:', u);
             await p.close().catch(() => {});
           }
         }
@@ -1441,6 +1427,12 @@ async function expandGplinks(shortlinkUrl, options = {}) {
             await page.evaluate(() => {
               const btn = document.querySelector('.gpf-btn--continue, .gpf-continue, button[class*="continue"], a[class*="continue"], [data-action="continue"]');
               if (btn) btn.scrollIntoView({ behavior: 'instant', block: 'center' });
+              // Ensure any wrapper link navigates in current tab
+              const a = document.querySelector('.gpf-continue-wrap a, [class*="continue-wrap"] a');
+              if (a) {
+                a.removeAttribute('target');
+                a.target = '_self';
+              }
             }).catch(() => {});
             await new Promise(r => setTimeout(r, 300));
 
@@ -1748,9 +1740,12 @@ async function expandGplinks(shortlinkUrl, options = {}) {
             captchaSolveError = res.error || 'solve_failed';
           }
         }).catch((err) => {
-          log('Phase 3 Captcha.solve error:', err.message);
-          captchaSolveFailed = true;
-          captchaSolveError = err.message;
+          log('Phase 3 Captcha.solve note:', err.message);
+          // Only mark solve failed on explicit captcha failure, not on CDP disconnects or target closes
+          if (err.message && err.message.includes('solve_fail')) {
+            captchaSolveFailed = true;
+            captchaSolveError = err.message;
+          }
         });
       } catch (err) {
         log('Could not create Phase 3 CDP session:', err.message);
@@ -1898,7 +1893,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       }
 
       const info = await page.evaluate(() => {
-        const inp = document.querySelector('input[name="cf-turnstile-response"]');
+        const inp = document.querySelector('input[name="cf-turnstile-response"], [name*="turnstile"], [name="g-recaptcha-response"]');
         const timer = document.querySelector('#timer, .timer');
         const btn = document.querySelector('a.get-link, #captchaButton');
         const form = document.querySelector('#go-link');
@@ -1906,10 +1901,10 @@ async function expandGplinks(shortlinkUrl, options = {}) {
 
         return {
           url: window.location.href,
-          tokenLen: inp ? inp.value.length : 0,
+          tokenLen: inp && inp.value ? inp.value.length : 0,
           timerText: timer ? timer.innerText.trim() : null,
           btnText: btn ? btn.innerText.trim() : null,
-          btnDisabled: btn ? btn.classList.contains('disabled') : null,
+          btnDisabled: btn ? (btn.classList.contains('disabled') || btn.hasAttribute('disabled')) : null,
           hasForm: !!form,
           hasIpChanged: bodyText.includes('IP address changed') || bodyText.includes('IP Address Changed')
         };
