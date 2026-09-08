@@ -42,7 +42,14 @@ const BLOCKED_DOMAINS_OUO = [
   'jwplayer.com', 'dailymotion.com', 'vimeo.com', 'popads.net', 'adcash.com',
   'monetag.com', 'hilltopads.com', 'juicyads.com', 'ero-advertising.com',
   'trafficstars.com', 'tsyndicate.com', 'zeroredirect1.com', 'exosrv.com',
-  'fonts.googleapis.com', 'fonts.gstatic.com'
+  'fonts.googleapis.com', 'fonts.gstatic.com',
+  'onclckbn.net', 'onclck', 'onclick', 'onetag-sys.com', 'onetag.com',
+  'uuidksinc.net', 'adexchangerapid.com', 'adexchanger.com',
+  'aads.com', 'a-ads.com', 'displayvertising.com', 'runative-syndicate.com',
+  'runative.com', 'pubadx.one', 'adskeeper.com', 'acscdn.com',
+  'adsco.re', 'ay267.com', 'bblaa.com', 'luugy.com', 'alwingulla.com',
+  'rtbhouse.com', 'smartadserver.com', 'creativecdn.com', 'bidswitch.net',
+  'openx.net', 'ad-delivery.net', 'trafficfactory.biz'
 ];
 
 const BLOCKED_PATTERNS_OUO = [
@@ -86,21 +93,51 @@ function isOuoDomain(url) {
 }
 
 const AD_REDIRECT_DOMAINS = [
-  'excavatenearbywand.com', 'cuplikenominee.com', 'walnutneckvariability.com',
-  'coosync.com', 'adskeeper.com', 'adscholars.com', 'pubadx.one', 'adsco.re',
+  'onclckbn.net', 'onclck', 'onclick', 'onetag-sys.com', 'onetag.com',
+  'uuidksinc.net', 'adexchangerapid.com', 'adexchanger.com',
+  'aads.com', 'a-ads.com', 'displayvertising.com', 'runative-syndicate.com',
+  'runative.com', 'pubadx.one', 'adskeeper.com', 'acscdn.com',
+  'adsco.re', 'excavatenearbywand.com', 'cuplikenominee.com',
+  'walnutneckvariability.com', 'coosync.com', 'adscholars.com',
   'doubleclick.net', 'googlesyndication.com', 'google-analytics.com',
   'popcash.net', 'propellerads.com', 'exoclick.com', 'adsterra.com',
-  'hilltopads.net', 'hilltopads.com', 'yandex.ru', 'criteo.com',
-  'histats.com', 'onclickalgo.com', 'trafficjunky.com', 'clickadu.com',
-  'monetag.com', 'adcash.com', 'popads.net', 'lasedtyponym.cyou',
-  'bulkagelycium.cfd', 'kbos.net'
+  'hilltopads.net', 'hilltopads.com', 'yandex.ru', 'criteo.com', 'criteo.net',
+  'histats.com', 'trafficjunky.com', 'clickadu.com', 'monetag.com',
+  'adcash.com', 'popads.net', 'lasedtyponym.cyou', 'bulkagelycium.cfd',
+  'kbos.net', 'ay267.com', 'bblaa.com', 'luugy.com', 'alwingulla.com',
+  'rtbhouse.com', 'smartadserver.com', 'creativecdn.com', 'bidswitch.net',
+  'rubiconproject.com', 'casalemedia.com', 'openx.net', 'pubmatic.com',
+  'adnxs.com', 'appnexus.com', 'amazon-adsystem.com', 'taboola.com',
+  'outbrain.com', 'mgid.com', 'trafficstars.com', 'tsyndicate.com',
+  'zeroredirect1.com', 'exosrv.com', 'ad-delivery.net', 'trafficfactory.biz'
 ];
 
 function isAdRedirectUrl(url) {
   if (!url || typeof url !== 'string') return true;
   const lower = url.toLowerCase();
   if (AD_REDIRECT_DOMAINS.some(d => lower.includes(d))) return true;
-  if (lower.includes('check.html') || lower.includes('/sn/pr/') || lower.includes('/sn/ps/') || lower.includes('/sn/c?')) return true;
+  // Keyword and query parameter checks common to ad networks, bidding exchanges, and user syncing
+  if (
+    lower.includes('check.html') ||
+    lower.includes('/sn/pr/') ||
+    lower.includes('/sn/ps/') ||
+    lower.includes('/sn/c?') ||
+    lower.includes('/usync') ||
+    lower.includes('/usersync') ||
+    lower.includes('remote_uid=') ||
+    lower.includes('sync_id=') ||
+    lower.includes('pubid=') ||
+    lower.includes('spot_id=') ||
+    lower.includes('idzone=') ||
+    lower.includes('ad_tags=') ||
+    lower.includes('zoneid=') ||
+    lower.includes('data=eyj') ||
+    lower.includes('/match/') ||
+    lower.includes('popunder') ||
+    lower.includes('pop_tag') ||
+    (lower.includes('source_id=') && lower.includes('source_type=')) ||
+    (lower.includes('traffic') && lower.includes('ad'))
+  ) return true;
   return false;
 }
 
@@ -310,8 +347,18 @@ async function expandOuo(shortlinkUrl, options = {}) {
           return;
         }
 
-        // 1b. NEVER block: Main document requests
+        // 1b. Main document requests (block rogue popunder navigations to ad networks)
         if (resType === 'document') {
+          if (isAdRedirectUrl(reqUrl) || BLOCKED_DOMAINS_OUO.some(d => reqUrl.includes(d))) {
+            log(`[AdBlock] Blocked rogue top-level document navigation to ad: ${reqUrl.substring(0, 100)}`);
+            await cdpSession.send('Fetch.fulfillRequest', {
+              requestId,
+              responseCode: 200,
+              responseHeaders: [{ name: 'Content-Type', value: 'text/html' }],
+              body: EMPTY_HTML_STUB
+            }).catch(() => {});
+            return;
+          }
           trackerBytes += 1000;
           await cdpSession.send('Fetch.continueRequest', { requestId }).catch(() => {});
           return;
@@ -577,8 +624,13 @@ async function expandOuo(shortlinkUrl, options = {}) {
           getLinkReady = true;
           log(`[Step 2] "GET LINK" button is ready and x-token is populated! (Text: "${status.btnText}")`);
           break;
+        } else if (i >= 4) {
+          // ouo.io Step 2 timer is 3 seconds; if button is active and timer ended, proceed without waiting for dummy x-token
+          getLinkReady = true;
+          log(`[Step 2] "GET LINK" button is ready (countdown finished after ${i}s)`);
+          break;
         } else {
-          log(`[Step 2] "GET LINK" button active, waiting for captcha x-token to populate... (${i}s)`);
+          log(`[Step 2] "GET LINK" button active, waiting for countdown... (${i}s)`);
         }
       }
       await new Promise(r => setTimeout(r, 1000));
@@ -593,9 +645,13 @@ async function expandOuo(shortlinkUrl, options = {}) {
 
     // Capture destination URL via frame navigation BEFORE chrome-error can replace it
     let capturedDestUrl = null;
+    let nestedOuoUrl = null;
+    let isServerRedirectConfirmed = false;
+
     const frameNavHandler = (frame) => {
       try {
         if (frame === page.mainFrame()) {
+          if (isServerRedirectConfirmed) return;
           const u = frame.url();
           if (isValidExternalUrl(u)) {
             capturedDestUrl = u;
@@ -618,15 +674,21 @@ async function expandOuo(shortlinkUrl, options = {}) {
           const reqUrl = (response.url() || '').toLowerCase();
           if ((reqUrl.includes('ouo.io') || reqUrl.includes('ouo.press')) &&
               (reqUrl.includes('xreallcy') || reqUrl.includes('/go/'))) {
-            if (isValidExternalUrl(locationHeader)) {
-              capturedDestUrl = locationHeader;
-              log(`[Step 3] Captured genuine destination URL via ouo server redirect (HTTP ${status}): ${locationHeader}`);
+            const trimmedLoc = locationHeader.trim();
+            if (isValidExternalUrl(trimmedLoc)) {
+              capturedDestUrl = trimmedLoc;
+              isServerRedirectConfirmed = true;
+              log(`[Step 3] Captured genuine destination URL via ouo server redirect (HTTP ${status}): ${trimmedLoc}`);
+            } else if (isOuoDomain(trimmedLoc)) {
+              nestedOuoUrl = trimmedLoc;
+              isServerRedirectConfirmed = true;
+              log(`[Step 3] Captured nested ouo destination via server redirect (HTTP ${status}): ${trimmedLoc}`);
             }
           }
         }
 
-        // 2. Capture main frame 200 navigation response
-        if (status === 200) {
+        // 2. Capture main frame 200 navigation response only if server redirect not yet confirmed and URL is valid external
+        if (status === 200 && !isServerRedirectConfirmed) {
           const u = response.url();
           const req = response.request();
           const isNav = req && (typeof req.isNavigationRequest === 'function' ? req.isNavigationRequest() : false);
@@ -662,6 +724,11 @@ async function expandOuo(shortlinkUrl, options = {}) {
     let destinationUrl = page.url();
     const waitDeadline = Date.now() + 12000;
     while (Date.now() < waitDeadline) {
+      if (isServerRedirectConfirmed && capturedDestUrl && isValidExternalUrl(capturedDestUrl)) {
+        destinationUrl = capturedDestUrl;
+        log(`[Step 3] Destination URL confirmed via ouo server redirect: ${destinationUrl}`);
+        break;
+      }
       destinationUrl = page.url();
       if (isValidExternalUrl(destinationUrl)) {
         log(`[Step 3] Destination URL confirmed via page.url(): ${destinationUrl}`);
@@ -692,6 +759,12 @@ async function expandOuo(shortlinkUrl, options = {}) {
         }
       } catch (_) {}
 
+      // If server confirmed redirect to a nested ouo link, stop waiting for ads to appear
+      if (isServerRedirectConfirmed && nestedOuoUrl) {
+        log(`[Step 3] Nested ouo link confirmed by server (${nestedOuoUrl}), proceeding...`);
+        break;
+      }
+
       await new Promise(r => setTimeout(r, 1000));
     }
 
@@ -718,6 +791,22 @@ async function expandOuo(shortlinkUrl, options = {}) {
           destinationUrl = extractedUrl;
         }
       }
+    }
+
+    // Check for nested ouo link (e.g. ouo.io/HY9WcB -> ouo.io/brscUuf -> https://t.me/...)
+    const candidateNestedOuo = nestedOuoUrl || (isOuoDomain(destinationUrl) && extractToken(destinationUrl) !== token ? destinationUrl : null);
+    if (!isValidExternalUrl(destinationUrl) && candidateNestedOuo && (options._depth || 0) < 2) {
+      log(`[Step 3] Shortlink is nested (${shortlinkUrl} -> ${candidateNestedOuo}). Resolving nested link...`);
+      try {
+        if (page) await page.close().catch(() => {});
+        if (browser) await browser.close().catch(() => {});
+      } catch (_) {}
+      page = null;
+      browser = null;
+      return await expandOuo(candidateNestedOuo, {
+        ...options,
+        _depth: (options._depth || 0) + 1
+      });
     }
 
     // Final strict validation
