@@ -413,7 +413,7 @@ async function _expandShrinkmeOnce(shortlinkUrl, options = {}, attempt = 1) {
   const excludeAccountIds = options.excludeAccountIds || [];
   let proxyConfig = options.proxy;
   if (!proxyConfig) {
-    proxyConfig = await bdPool.getValidatedProxyConfig(options.country || null, slotId, excludeAccountIds, 3, 5000, true);
+    proxyConfig = await bdPool.getValidatedProxyConfig(options.country || null, slotId, excludeAccountIds, 5, 5000, true);
     if (!proxyConfig) {
       log(`[ShrinkMe] ⚠️ Pre-flight validation failed for all candidates; falling back to standard selection.`);
       proxyConfig = getProxy(options.country || null, slotId, excludeAccountIds);

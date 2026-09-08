@@ -869,9 +869,12 @@ function validateProxy(proxy, timeoutMs = 5000) {
           try {
             const parsed = JSON.parse(data);
             const asnum = parsed.asn ? parsed.asn.asnum : null;
-            const FLAGGED_ORGS_REGEX = /ws telecom|m247|leaseweb|ovh|digitalocean|linode|hetzner|vultr|choopa|datacamp|contabo|hostinger|upcloud|cogent/i;
+            const orgName = parsed.asn ? (parsed.asn.org_name || '') : '';
+            const ip = parsed.ip || '';
+            const isFlaggedSubnet = ip.startsWith('178.171.') || ip.startsWith('31.204.') || ip.startsWith('158.46.') || ip.startsWith('89.184.');
+            const FLAGGED_ORGS_REGEX = /ws telecom|e-light|m247|leaseweb|ovh|digitalocean|linode|hetzner|vultr|choopa|datacamp|contabo|hostinger|upcloud|cogent/i;
             const FLAGGED_ASNS = new Set([209372, 213541, 9009, 16276, 14061, 20473, 60068, 24940, 63949, 51167, 202053]);
-            const isFlaggedAsn = FLAGGED_ASNS.has(asnum) || FLAGGED_ORGS_REGEX.test(orgName);
+            const isFlaggedAsn = isFlaggedSubnet || FLAGGED_ASNS.has(asnum) || FLAGGED_ORGS_REGEX.test(orgName);
             parsed.isFlaggedAsn = isFlaggedAsn;
             resolve({ alive: true, data: parsed, latencyMs, statusCode: res.statusCode, isFlaggedAsn });
           } catch (_) {
@@ -923,17 +926,16 @@ async function getValidatedProxyConfig(targetCountry = null, slotId = null, excl
     const cached = proxyValidationCache.get(cacheKey);
     const now = Date.now();
 
-    // Return cached validation if tested within VALIDATION_CACHE_TTL_MS (90s)
-    if (cached && (now - cached.timestamp) < VALIDATION_CACHE_TTL_MS) {
-      if (!preferCleanAsn || !cached.data?.isFlaggedAsn) {
-        config.preflight = {
-          validated: true,
-          cached: true,
-          data: cached.data,
-          latencyMs: cached.latencyMs
-        };
-        return config;
-      }
+    // When preferCleanAsn is true, ALWAYS validate the session live (takes ~500ms) because each session receives a distinct IP.
+    // Account-level caching only applies when clean ASN is not strictly required.
+    if (!preferCleanAsn && cached && (now - cached.timestamp) < VALIDATION_CACHE_TTL_MS) {
+      config.preflight = {
+        validated: true,
+        cached: true,
+        data: cached.data,
+        latencyMs: cached.latencyMs
+      };
+      return config;
     }
 
     const testResult = await validateProxy(config.proxy, timeoutMs);
