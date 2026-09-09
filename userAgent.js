@@ -291,6 +291,266 @@ const ANDROID_DEVICES = [
       vendor: 'Google Inc. (Qualcomm)',
       renderer: 'ANGLE (Qualcomm, Adreno (TM) 740, OpenGL ES 3.2)'
     }
+  },
+  {
+    model: 'SM-A155F',
+    marketingName: 'Samsung Galaxy A15',
+    androidVersion: 14,
+    hardwareConcurrency: 8,
+    deviceMemory: 6,
+    screen: { width: 360, height: 780, availWidth: 360, availHeight: 780, colorDepth: 24, pixelDepth: 24 },
+    viewport: { width: 360, height: 780, deviceScaleFactor: 3.0 },
+    webgl: {
+      vendor: 'Google Inc. (ARM)',
+      renderer: 'ANGLE (ARM, Mali-G57 MC2, OpenGL ES 3.2)'
+    }
+  },
+  {
+    model: 'SM-A146B',
+    marketingName: 'Samsung Galaxy A14 5G',
+    androidVersion: 13,
+    hardwareConcurrency: 8,
+    deviceMemory: 4,
+    screen: { width: 360, height: 800, availWidth: 360, availHeight: 800, colorDepth: 24, pixelDepth: 24 },
+    viewport: { width: 360, height: 800, deviceScaleFactor: 3.0 },
+    webgl: {
+      vendor: 'Google Inc. (ARM)',
+      renderer: 'ANGLE (ARM, Mali-G68 MP2, OpenGL ES 3.2)'
+    }
+  },
+  {
+    model: 'SM-A346B',
+    marketingName: 'Samsung Galaxy A34 5G',
+    androidVersion: 14,
+    hardwareConcurrency: 8,
+    deviceMemory: 8,
+    screen: { width: 412, height: 892, availWidth: 412, availHeight: 892, colorDepth: 24, pixelDepth: 24 },
+    viewport: { width: 412, height: 892, deviceScaleFactor: 2.625 },
+    webgl: {
+      vendor: 'Google Inc. (ARM)',
+      renderer: 'ANGLE (ARM, Mali-G68 MC4, OpenGL ES 3.2)'
+    }
+  },
+  {
+    model: 'SM-A245F',
+    marketingName: 'Samsung Galaxy A24',
+    androidVersion: 13,
+    hardwareConcurrency: 8,
+    deviceMemory: 6,
+    screen: { width: 360, height: 780, availWidth: 360, availHeight: 780, colorDepth: 24, pixelDepth: 24 },
+    viewport: { width: 360, height: 780, deviceScaleFactor: 3.0 },
+    webgl: {
+      vendor: 'Google Inc. (ARM)',
+      renderer: 'ANGLE (ARM, Mali-G57 MC2, OpenGL ES 3.2)'
+    }
+  },
+  {
+    model: 'SM-A536B',
+    marketingName: 'Samsung Galaxy A53 5G',
+    androidVersion: 14,
+    hardwareConcurrency: 8,
+    deviceMemory: 8,
+    screen: { width: 412, height: 915, availWidth: 412, availHeight: 915, colorDepth: 24, pixelDepth: 24 },
+    viewport: { width: 412, height: 915, deviceScaleFactor: 2.625 },
+    webgl: {
+      vendor: 'Google Inc. (ARM)',
+      renderer: 'ANGLE (ARM, Mali-G68, OpenGL ES 3.2)'
+    }
+  },
+  {
+    model: 'SM-A256B',
+    marketingName: 'Samsung Galaxy A25 5G',
+    androidVersion: 14,
+    hardwareConcurrency: 8,
+    deviceMemory: 8,
+    screen: { width: 360, height: 780, availWidth: 360, availHeight: 780, colorDepth: 24, pixelDepth: 24 },
+    viewport: { width: 360, height: 780, deviceScaleFactor: 3.0 },
+    webgl: {
+      vendor: 'Google Inc. (ARM)',
+      renderer: 'ANGLE (ARM, Mali-G68, OpenGL ES 3.2)'
+    }
+  },
+  {
+    model: '23021RAAEG',
+    marketingName: 'Xiaomi Redmi Note 12',
+    androidVersion: 13,
+    hardwareConcurrency: 8,
+    deviceMemory: 6,
+    screen: { width: 393, height: 873, availWidth: 393, availHeight: 873, colorDepth: 24, pixelDepth: 24 },
+    viewport: { width: 393, height: 873, deviceScaleFactor: 2.75 },
+    webgl: {
+      vendor: 'Google Inc. (Qualcomm)',
+      renderer: 'ANGLE (Qualcomm, Adreno (TM) 610, OpenGL ES 3.2)'
+    }
+  },
+  {
+    model: '23129RAA4G',
+    marketingName: 'Xiaomi Redmi Note 13',
+    androidVersion: 14,
+    hardwareConcurrency: 8,
+    deviceMemory: 8,
+    screen: { width: 393, height: 873, availWidth: 393, availHeight: 873, colorDepth: 24, pixelDepth: 24 },
+    viewport: { width: 393, height: 873, deviceScaleFactor: 2.75 },
+    webgl: {
+      vendor: 'Google Inc. (Qualcomm)',
+      renderer: 'ANGLE (Qualcomm, Adreno (TM) 610, OpenGL ES 3.2)'
+    }
+  },
+  {
+    model: '2312DRA50G',
+    marketingName: 'Xiaomi Redmi Note 13 Pro',
+    androidVersion: 14,
+    hardwareConcurrency: 8,
+    deviceMemory: 8,
+    screen: { width: 412, height: 915, availWidth: 412, availHeight: 915, colorDepth: 24, pixelDepth: 24 },
+    viewport: { width: 412, height: 915, deviceScaleFactor: 3.0 },
+    webgl: {
+      vendor: 'Google Inc. (Qualcomm)',
+      renderer: 'ANGLE (Qualcomm, Adreno (TM) 710, OpenGL ES 3.2)'
+    }
+  },
+  {
+    model: '22101320G',
+    marketingName: 'POCO X5 Pro 5G',
+    androidVersion: 13,
+    hardwareConcurrency: 8,
+    deviceMemory: 8,
+    screen: { width: 393, height: 873, availWidth: 393, availHeight: 873, colorDepth: 24, pixelDepth: 24 },
+    viewport: { width: 393, height: 873, deviceScaleFactor: 2.75 },
+    webgl: {
+      vendor: 'Google Inc. (Qualcomm)',
+      renderer: 'ANGLE (Qualcomm, Adreno (TM) 642L, OpenGL ES 3.2)'
+    }
+  },
+  {
+    model: '2312FPCA6G',
+    marketingName: 'POCO M6 Pro',
+    androidVersion: 13,
+    hardwareConcurrency: 8,
+    deviceMemory: 8,
+    screen: { width: 393, height: 873, availWidth: 393, availHeight: 873, colorDepth: 24, pixelDepth: 24 },
+    viewport: { width: 393, height: 873, deviceScaleFactor: 2.75 },
+    webgl: {
+      vendor: 'Google Inc. (ARM)',
+      renderer: 'ANGLE (ARM, Mali-G57 MC2, OpenGL ES 3.2)'
+    }
+  },
+  {
+    model: 'Pixel 7a',
+    marketingName: 'Google Pixel 7a',
+    androidVersion: 14,
+    hardwareConcurrency: 8,
+    deviceMemory: 8,
+    screen: { width: 412, height: 915, availWidth: 412, availHeight: 915, colorDepth: 24, pixelDepth: 24 },
+    viewport: { width: 412, height: 915, deviceScaleFactor: 2.625 },
+    webgl: {
+      vendor: 'Google Inc. (ARM)',
+      renderer: 'ANGLE (ARM, Mali-G710, OpenGL ES 3.2)'
+    }
+  },
+  {
+    model: 'Pixel 6a',
+    marketingName: 'Google Pixel 6a',
+    androidVersion: 13,
+    hardwareConcurrency: 8,
+    deviceMemory: 6,
+    screen: { width: 412, height: 915, availWidth: 412, availHeight: 915, colorDepth: 24, pixelDepth: 24 },
+    viewport: { width: 412, height: 915, deviceScaleFactor: 2.625 },
+    webgl: {
+      vendor: 'Google Inc. (ARM)',
+      renderer: 'ANGLE (ARM, Mali-G78, OpenGL ES 3.2)'
+    }
+  },
+  {
+    model: 'CPH2493',
+    marketingName: 'OnePlus Nord CE 3 Lite',
+    androidVersion: 13,
+    hardwareConcurrency: 8,
+    deviceMemory: 8,
+    screen: { width: 393, height: 873, availWidth: 393, availHeight: 873, colorDepth: 24, pixelDepth: 24 },
+    viewport: { width: 393, height: 873, deviceScaleFactor: 2.75 },
+    webgl: {
+      vendor: 'Google Inc. (Qualcomm)',
+      renderer: 'ANGLE (Qualcomm, Adreno (TM) 619, OpenGL ES 3.2)'
+    }
+  },
+  {
+    model: 'RMX3771',
+    marketingName: 'Realme 11 Pro',
+    androidVersion: 13,
+    hardwareConcurrency: 8,
+    deviceMemory: 8,
+    screen: { width: 360, height: 804, availWidth: 360, availHeight: 804, colorDepth: 24, pixelDepth: 24 },
+    viewport: { width: 360, height: 804, deviceScaleFactor: 3.0 },
+    webgl: {
+      vendor: 'Google Inc. (ARM)',
+      renderer: 'ANGLE (ARM, Mali-G68 MC4, OpenGL ES 3.2)'
+    }
+  },
+  {
+    model: 'RMX3710',
+    marketingName: 'Realme C55',
+    androidVersion: 13,
+    hardwareConcurrency: 8,
+    deviceMemory: 6,
+    screen: { width: 360, height: 800, availWidth: 360, availHeight: 800, colorDepth: 24, pixelDepth: 24 },
+    viewport: { width: 360, height: 800, deviceScaleFactor: 3.0 },
+    webgl: {
+      vendor: 'Google Inc. (ARM)',
+      renderer: 'ANGLE (ARM, Mali-G52 MC2, OpenGL ES 3.2)'
+    }
+  },
+  {
+    model: 'moto g54 5G',
+    marketingName: 'Motorola Moto G54',
+    androidVersion: 13,
+    hardwareConcurrency: 8,
+    deviceMemory: 8,
+    screen: { width: 412, height: 915, availWidth: 412, availHeight: 915, colorDepth: 24, pixelDepth: 24 },
+    viewport: { width: 412, height: 915, deviceScaleFactor: 2.625 },
+    webgl: {
+      vendor: 'Google Inc. (Imagination Technologies)',
+      renderer: 'ANGLE (Imagination Technologies, PowerVR B-Series BXM-8-256, OpenGL ES 3.2)'
+    }
+  },
+  {
+    model: 'moto g84 5G',
+    marketingName: 'Motorola Moto G84',
+    androidVersion: 13,
+    hardwareConcurrency: 8,
+    deviceMemory: 12,
+    screen: { width: 412, height: 915, availWidth: 412, availHeight: 915, colorDepth: 24, pixelDepth: 24 },
+    viewport: { width: 412, height: 915, deviceScaleFactor: 2.625 },
+    webgl: {
+      vendor: 'Google Inc. (Qualcomm)',
+      renderer: 'ANGLE (Qualcomm, Adreno (TM) 619, OpenGL ES 3.2)'
+    }
+  },
+  {
+    model: 'V2249',
+    marketingName: 'Vivo Y27',
+    androidVersion: 13,
+    hardwareConcurrency: 8,
+    deviceMemory: 6,
+    screen: { width: 360, height: 796, availWidth: 360, availHeight: 796, colorDepth: 24, pixelDepth: 24 },
+    viewport: { width: 360, height: 796, deviceScaleFactor: 3.0 },
+    webgl: {
+      vendor: 'Google Inc. (ARM)',
+      renderer: 'ANGLE (ARM, Mali-G52 MC2, OpenGL ES 3.2)'
+    }
+  },
+  {
+    model: 'CPH2531',
+    marketingName: 'OPPO Reno 10',
+    androidVersion: 13,
+    hardwareConcurrency: 8,
+    deviceMemory: 8,
+    screen: { width: 360, height: 804, availWidth: 360, availHeight: 804, colorDepth: 24, pixelDepth: 24 },
+    viewport: { width: 360, height: 804, deviceScaleFactor: 3.0 },
+    webgl: {
+      vendor: 'Google Inc. (ARM)',
+      renderer: 'ANGLE (ARM, Mali-G68 MC4, OpenGL ES 3.2)'
+    }
   }
 ];
 
