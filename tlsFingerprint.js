@@ -159,6 +159,9 @@ function applyTlsFingerprint(reqOptions, profile = null) {
   reqOptions.maxVersion = tls.maxVersion || 'TLSv1.3';
   reqOptions.honorCipherOrder = true;
   reqOptions.ALPNProtocols = ['http/1.1'];
+  if (reqOptions.rejectUnauthorized === undefined) {
+    reqOptions.rejectUnauthorized = false;
+  }
 
   return reqOptions;
 }

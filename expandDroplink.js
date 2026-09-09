@@ -23,14 +23,15 @@ const zlib = require('zlib');
 const { URL } = require('url');
 const { HttpsProxyAgent } = require('https-proxy-agent');
 const { SocksProxyAgent } = require('socks-proxy-agent');
-const { getRandomChromeUA } = require('./userAgent');
+const { getRandomChromeUA, getRandomAndroidUA } = require('./userAgent');
 const { getHttpGeoHeaders } = require('./geoSpoof');
 const { getRandomOrganicReferrer, ReferrerSession } = require('./referrer');
 const { getRandomTlsProfile, applyTlsFingerprint, orderChromeHeaders } = require('./tlsFingerprint');
+const providerManager = require('./providerManager');
 
 const PROXIES_FILE = path.join(__dirname, 'proxies.txt');
 
-let currentSessionUa = getRandomChromeUA();
+let currentSessionUa = getRandomAndroidUA();
 let currentSessionCountry = 'us';
 let currentSessionTls = getRandomTlsProfile();
 
@@ -206,7 +207,7 @@ class CookieJar {
 /**
  * Helper to execute HTTP/HTTPS requests with proxy agent and bandwidth tracking
  */
-function makeRequest(targetUrl, options = {}, proxyAgent = null, tracker = { bytes: 0 }) {
+function makeSingleRequest(targetUrl, options = {}, proxyAgent = null, tracker = { bytes: 0 }) {
   return new Promise((resolve, reject) => {
     const parsed = new URL(targetUrl);
     const isHttps = parsed.protocol === 'https:';
@@ -229,8 +230,8 @@ function makeRequest(targetUrl, options = {}, proxyAgent = null, tracker = { byt
       'Accept-Language': geoHeaders['Accept-Language'],
       'Accept-Encoding': 'gzip, deflate, br',
       'Sec-Ch-Ua': ua.secChUa,
-      'Sec-Ch-Ua-Mobile': ua.secChUaMobile || '?0',
-      'Sec-Ch-Ua-Platform': ua.secChUaPlatform,
+      'Sec-Ch-Ua-Mobile': ua.secChUaMobile || (ua.isMobile ? '?1' : '?0'),
+      'Sec-Ch-Ua-Platform': ua.secChUaPlatform || (ua.isMobile ? '"Android"' : '"Windows"'),
       'Sec-Fetch-Dest': defaultDest,
       'Sec-Fetch-Mode': defaultMode,
       'Sec-Fetch-Site': defaultSite
@@ -260,6 +261,7 @@ function makeRequest(targetUrl, options = {}, proxyAgent = null, tracker = { byt
       method: options.method || 'GET',
       headers: orderedHeaders,
       agent: proxyAgent || undefined,
+      rejectUnauthorized: false,
       timeout: options.timeout || 20000
     };
 
@@ -269,6 +271,20 @@ function makeRequest(targetUrl, options = {}, proxyAgent = null, tracker = { byt
     }
 
     tracker.bytes += 500; // approximate headers byte size
+
+    let settled = false;
+    const safeReject = (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    };
+    const safeResolve = (val) => {
+      if (!settled) {
+        settled = true;
+        resolve(val);
+      }
+    };
 
     const req = lib.request(reqOptions, (res) => {
       const chunks = [];
@@ -307,11 +323,11 @@ function makeRequest(targetUrl, options = {}, proxyAgent = null, tracker = { byt
 
         if (brdErrCode || proxyStatus.includes('destination_ip_unroutable') || proxyStatus.includes('client_10062')) {
           const detail = brdErrMsg || proxyStatus || 'destination_ip_unroutable';
-          reject(new Error(`Bright Data proxy error [${brdErrCode || 'client_10062'}]: ${detail}`));
+          safeReject(new Error(`Bright Data proxy error [${brdErrCode || 'client_10062'}]: ${detail}`));
           return;
         }
 
-        resolve({
+        safeResolve({
           statusCode: res.statusCode,
           headers: sanitizedHeaders,
           body: body
@@ -319,10 +335,10 @@ function makeRequest(targetUrl, options = {}, proxyAgent = null, tracker = { byt
       });
     });
 
-    req.on('error', reject);
+    req.on('error', safeReject);
     req.on('timeout', () => {
       req.destroy();
-      reject(new Error(`Request to ${targetUrl} timed out after ${options.timeout || 20000}ms`));
+      safeReject(new Error(`Request to ${targetUrl} timed out after ${options.timeout || 20000}ms`));
     });
 
     if (options.body) {
@@ -330,6 +346,46 @@ function makeRequest(targetUrl, options = {}, proxyAgent = null, tracker = { byt
     }
     req.end();
   });
+}
+
+/**
+ * Execute HTTP/HTTPS requests with automatic retry on transient SSL/TLS and transport errors
+ */
+async function makeRequest(targetUrl, options = {}, proxyAgent = null, tracker = { bytes: 0 }, maxRetries = 2) {
+  let lastError;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await makeSingleRequest(targetUrl, options, proxyAgent, tracker);
+    } catch (err) {
+      lastError = err;
+      const isTransientTransportError = err && err.message && (
+        err.message.includes('EPROTO') ||
+        err.message.includes('wrong version number') ||
+        err.message.includes('SSL routines') ||
+        err.message.includes('tlsv1 alert') ||
+        err.message.includes('ECONNRESET') ||
+        err.message.includes('socket hang up') ||
+        err.message.includes('Client network socket disconnected') ||
+        err.message.includes('ETIMEDOUT') ||
+        err.message.includes('ESOCKETTIMEDOUT') ||
+        err.message.includes('ECONNREFUSED') ||
+        err.message.includes('EHOSTUNREACH') ||
+        err.message.includes('ENETUNREACH') ||
+        err.message.includes('premature close') ||
+        err.message.includes('ERR_STREAM_PREMATURE_CLOSE') ||
+        err.message.includes('certificate') ||
+        err.message.includes('EPIPE')
+      );
+
+      if (isTransientTransportError && attempt < maxRetries) {
+        const delayMs = (attempt + 1) * 800;
+        await new Promise(r => setTimeout(r, delayMs));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastError;
 }
 
 /**
@@ -384,7 +440,7 @@ function extractRedirectUrl(html) {
  * @param {object} [options.context={}]
  * @returns {Promise<string|object>}
  */
-async function expandDroplink(shortlinkUrl, options = {}) {
+async function expandDroplinkSingle(shortlinkUrl, options = {}) {
   const debug = options.debug ?? false;
   const log = (...args) => {
     if (debug) console.log('[Droplink]', ...args);
@@ -398,57 +454,50 @@ async function expandDroplink(shortlinkUrl, options = {}) {
 
   log(`🚀 Starting expansion for token: ${token} (${shortlinkUrl})`);
 
-  // Proxy Configuration with Pre-Flight Health Validation (1.5s timeout)
+  // Proxy Configuration with Dynamic Routing Engine (RainProxy / Bright ISP / Local / Direct)
   const slotId = options.slotId || null;
   const excludeAccountIds = options.excludeAccountIds || [];
+  const engine = options.proxyEngine || providerManager.getProviderEngine('droplink');
   let proxyConfig = options.proxy;
 
-  // Dedicated residential proxy for Droplink (RainProxy US Residential with Sticky Session)
-  const dedicatedDroplinkProxy = process.env.DROPLINK_PROXY || 'socks5h://uppbgtmc1ku-country-US:b6nemj67z5tj@resi-bridge-us.rainproxy.io:2222';
-  if (!proxyConfig && dedicatedDroplinkProxy) {
-    try {
-      const parsed = new URL(dedicatedDroplinkProxy);
-      const sessionId = `s${Date.now().toString(36)}${Math.random().toString(36).substring(2, 6)}`;
-      let username = decodeURIComponent(parsed.username || '');
-      // Append sticky session ID and 5m TTL so the IP remains consistent across all hops of a single click
-      if (username && !username.includes('-session-')) {
-        username = `${username}-session-${sessionId}-ttl-5m`;
-      }
-      proxyConfig = {
-        proxy: {
-          host: parsed.hostname,
-          port: parseInt(parsed.port, 10),
-          username: username,
-          password: decodeURIComponent(parsed.password || ''),
-          protocol: parsed.protocol.replace(':', '')
-        },
-        source: 'RainProxy Residential (US)',
-        country: 'US',
-        sessionId: sessionId
-      };
-      log(`[Droplink] ⚡ Using dedicated US residential proxy: ${proxyConfig.source} (Session: ${sessionId})`);
-    } catch (_) {}
-  }
-
   if (!proxyConfig) {
-    // Attempt 1: Validate with requested country (Fast screening)
-    proxyConfig = await bdPool.getValidatedProxyConfig(options.country || null, slotId, excludeAccountIds, 3, 2500, true);
-    // Attempt 2: If requested country yielded only flagged ASNs, try any clean residential pool
-    if (!proxyConfig) {
-      log(`[Droplink] ⚠️ Country '${options.country || 'ANY'}' had only flagged ASNs. Retrying pre-flight across clean residential pools...`);
-      proxyConfig = await bdPool.getValidatedProxyConfig(null, slotId, excludeAccountIds, 2, 2000, true);
-    }
-    if (!proxyConfig) {
-      // Fallback to proxies.txt if available
-      const fileProxy = getProxy(null, slotId, excludeAccountIds);
-      if (fileProxy && fileProxy.proxy) {
-        proxyConfig = fileProxy;
-        log(`[Droplink] Using fallback proxy from ${fileProxy.source}`);
-      } else {
-        throw new Error(`[Droplink] All candidate proxy IPs belong to flagged proxy/hosting ASNs (WS Telecom / Liberty Global). Aborting click before AdLinkFly rejects credit.`);
+    if (engine === 'rainproxy') {
+      proxyConfig = providerManager.getRainProxyConfig(options.country || 'US');
+      if (proxyConfig) {
+        log(`[Droplink] ⚡ Using dedicated US residential proxy: ${proxyConfig.source} (Session: ${proxyConfig.sessionId})`);
       }
-    } else {
-      log(`[Droplink] ⚡ Pre-flight proxy check PASSED in ${proxyConfig.preflight?.latencyMs || 0}ms [${proxyConfig.accountName}]`);
+    } else if (engine === 'bright_isp') {
+      // Attempt 1: Validate with requested country (Fast screening)
+      proxyConfig = await bdPool.getValidatedProxyConfig(options.country || null, slotId, excludeAccountIds, 3, 2500, true);
+      // Attempt 2: If requested country yielded only flagged ASNs, try any clean residential pool
+      if (!proxyConfig) {
+        log(`[Droplink] ⚠️ Country '${options.country || 'ANY'}' had only flagged ASNs. Retrying pre-flight across clean residential pools...`);
+        proxyConfig = await bdPool.getValidatedProxyConfig(null, slotId, excludeAccountIds, 2, 2000, true);
+      }
+      if (proxyConfig) {
+        log(`[Droplink] ⚡ Bright Data ISP proxy check PASSED in ${proxyConfig.preflight?.latencyMs || 0}ms [${proxyConfig.accountName}]`);
+      }
+    } else if (engine === 'local') {
+      proxyConfig = getProxy(null, slotId, excludeAccountIds);
+      log(`[Droplink] Using local proxy from ${proxyConfig.source}`);
+    } else if (engine === 'direct') {
+      proxyConfig = { proxy: null, source: 'direct', country: 'DIRECT', sessionId: 'none' };
+      log(`[Droplink] Using direct connection`);
+    }
+
+    // Fallbacks if selected engine did not yield a config
+    if (!proxyConfig) {
+      if (engine === 'bright_isp') {
+        const fileProxy = getProxy(null, slotId, excludeAccountIds);
+        if (fileProxy && fileProxy.proxy) {
+          proxyConfig = fileProxy;
+          log(`[Droplink] Using fallback proxy from ${fileProxy.source}`);
+        } else {
+          throw new Error(`[Droplink] All candidate proxy IPs belong to flagged proxy/hosting ASNs (WS Telecom / Liberty Global). Aborting click before AdLinkFly rejects credit.`);
+        }
+      } else {
+        proxyConfig = providerManager.getRainProxyConfig(options.country || 'US') || getProxy(null, slotId, excludeAccountIds);
+      }
     }
   }
   let proxyAgent = null;
@@ -497,12 +546,19 @@ async function expandDroplink(shortlinkUrl, options = {}) {
       accountName: proxyConfig ? proxyConfig.accountName : null,
       latencyMs: ipInfo.latencyMs || 0,
       mode: 'proxy',
-      engine: 'Proxy'
+      engine: 'Proxy',
+      device: currentSessionUa.deviceLabel || 'Android (Mobile)',
+      deviceType: 'Android'
     };
   }
 
   // Initialize Session Stealth Context (UA, Geo & TLS Fingerprint)
-  currentSessionUa = options.uaConfig || getRandomChromeUA();
+  currentSessionUa = options.uaConfig || getRandomAndroidUA();
+  if (proxyDetails) {
+    proxyDetails.device = currentSessionUa.deviceLabel || 'Android (Mobile)';
+    proxyDetails.deviceType = 'Android';
+  }
+  log(`📱 Emulating Device: ${currentSessionUa.deviceLabel || 'Android Mobile'} (${currentSessionUa.deviceModel || 'Android'}) [UA: Chrome/${currentSessionUa.majorVersion}]`);
   currentSessionCountry = options.country || 'us';
   currentSessionTls = options.tlsProfile || getRandomTlsProfile();
   log(`🔒 TLS Fingerprint: Profile="${currentSessionTls.name}", Curves="${currentSessionTls.ecdhCurve}"`);
@@ -765,6 +821,42 @@ async function expandDroplink(shortlinkUrl, options = {}) {
   }
 
   return destinationUrl;
+}
+
+/**
+ * Droplink Expander with session-level resilience against residential ISP filtering / EPROTO
+ */
+async function expandDroplink(shortlinkUrl, options = {}) {
+  const maxSessionAttempts = 3;
+  let lastError;
+  for (let attempt = 1; attempt <= maxSessionAttempts; attempt++) {
+    try {
+      return await expandDroplinkSingle(shortlinkUrl, options);
+    } catch (err) {
+      lastError = err;
+      const isComcastOrFilterError = err && err.message && (
+        err.message.includes('EPROTO') ||
+        err.message.includes('wrong version number') ||
+        err.message.includes('SSL routines') ||
+        err.message.includes('safebrowse') ||
+        err.message.includes('warn.html') ||
+        err.message.includes('ECONNRESET') ||
+        err.message.includes('socket hang up') ||
+        err.message.includes('Client network socket disconnected') ||
+        err.message.includes('tlsv1 alert') ||
+        err.message.includes('certificate')
+      );
+      if (isComcastOrFilterError && attempt < maxSessionAttempts) {
+        if (options.debug) {
+          console.log(`[Droplink] ⚠️ Session #${attempt} hit residential ISP filter/transport error (${err.message.slice(0, 80)}...). Rotating to fresh US residential session in 1.5s...`);
+        }
+        await new Promise(r => setTimeout(r, 1500));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastError;
 }
 
 module.exports = {

@@ -22,6 +22,7 @@ const path = require('path');
 const https = require('https');
 const { execSync } = require('child_process');
 const bdPool = require('./brightDataPool');
+const providerManager = require('./providerManager');
 
 // ═══════════════════════════════════════════════════
 // PATHS & CONFIG
@@ -278,19 +279,22 @@ ${stateIcon} <b>Status:</b> <code>${state}</code>  •  ⏱️ <code>${uptime}</
         { text: '🟢 Live Status', callback_data: 'status' }
       ],
       [
-        { text: '🔗 Links', callback_data: 'links_menu' },
+        { text: '🌐 Sites & Routing', callback_data: 'provider_menu' },
         { text: '🎮 Control', callback_data: 'worker_control' }
       ],
       [
-        { text: '💳 Balances', callback_data: 'proxy_balances' },
-        { text: '💰 Earnings', callback_data: 'earnings' }
+        { text: '🔗 Links', callback_data: 'links_menu' },
+        { text: '💳 Balances', callback_data: 'proxy_balances' }
       ],
       [
-        { text: '⚙️ Settings', callback_data: 'settings' },
-        { text: '📋 Logs', callback_data: 'log_export' }
+        { text: '💰 Earnings', callback_data: 'earnings' },
+        { text: '⚙️ Settings', callback_data: 'settings' }
       ],
       [
         { text: '🔍 Last Click', callback_data: 'last_click' },
+        { text: '📋 Logs', callback_data: 'log_export' }
+      ],
+      [
         { text: '❓ Help', callback_data: 'help' }
       ]
     ];
@@ -560,6 +564,9 @@ ${modeEmoji} <b>Execution Engine:</b>
         { text: `🌐 Mode: ${modeBadge}`, callback_data: 'browser_modes_menu' }
       ],
       [
+        { text: '🌐 Sites & Routing Control', callback_data: 'provider_menu' }
+      ],
+      [
         { text: '🛡️ ISP Proxy Config', callback_data: 'proxy_config' }
       ],
       [
@@ -570,6 +577,99 @@ ${modeEmoji} <b>Execution Engine:</b>
         { text: '« Back to Menu', callback_data: 'main_menu' }
       ]
     ];
+  }
+
+  // ──── SHORTLINK SITES & ROUTING CONTROL ────
+  getProviderMenuText() {
+    const providers = providerManager.getAllProviders();
+    const engines = providerManager.getEngines();
+
+    let lines = [];
+    for (const [key, p] of Object.entries(providers)) {
+      const eng = engines[p.engine] || { icon: '⚙️', name: p.engine, shortLabel: p.engine };
+      const statusIcon = p.enabled ? '🟢' : '🔴';
+      const statusText = p.enabled ? 'ACTIVE' : 'STOPPED';
+      lines.push(
+        `${statusIcon} <b>${p.name}</b>\n` +
+        `├ <b>Status:</b> <code>${statusText}</code>\n` +
+        `├ <b>Engine:</b> ${eng.icon} <code>${eng.name}</code>\n` +
+        `└ <b>Domains:</b> <code>${p.domains.slice(0, 2).join(', ')}</code>`
+      );
+    }
+
+    return `\
+🌐 <b>Shortlink Sites & Proxy Routing Control</b>
+━━━━━━━━━━━━━━━━━━━━
+
+<i>Control which shortlink sites are actively clicked, and customize the exact proxy or browser engine used for each site.</i>
+
+${lines.join('\n\n')}
+
+💡 <b>How to control:</b>
+• Tap <b>[🟢 ON / 🔴 OFF]</b> to enable or stop clicking any site.
+• Tap <b>[⚙️ Engine]</b> to switch routing (RainProxy, Bright ISP, Scraping Browser, Local Proxy, Direct).`;
+  }
+
+  getProviderMenuKeyboard() {
+    const providers = providerManager.getAllProviders();
+    const rows = [];
+
+    for (const [key, p] of Object.entries(providers)) {
+      const eng = providerManager.getEngineInfo(p.engine);
+      rows.push([
+        {
+          text: `${p.enabled ? '🟢' : '🔴'} ${p.name}: ${p.enabled ? 'ON' : 'OFF'}`,
+          callback_data: `prov_toggle_${key}`
+        },
+        {
+          text: `⚙️ ${eng.icon} ${eng.shortLabel}`,
+          callback_data: `prov_engine_menu_${key}`
+        }
+      ]);
+    }
+
+    rows.push([
+      { text: '🔄 Refresh Status', callback_data: 'provider_menu' },
+      { text: '« Back to Menu', callback_data: 'main_menu' }
+    ]);
+
+    return rows;
+  }
+
+  getProviderEngineText(providerKey) {
+    const p = providerManager.getProvider(providerKey);
+    if (!p) return '❌ Provider not found.';
+    const eng = providerManager.getEngineInfo(p.engine);
+
+    return `\
+⚙️ <b>Routing Engine: ${p.name}</b>
+━━━━━━━━━━━━━━━━━━━━
+
+Current Active Engine:
+${eng.icon} <b>${eng.name}</b>
+<i>${eng.description}</i>
+
+<i>Select which proxy or browser engine ${p.name} clicks should use:</i>`;
+  }
+
+  getProviderEngineKeyboard(providerKey) {
+    const p = providerManager.getProvider(providerKey);
+    const engines = providerManager.getEngines();
+    const rows = [];
+
+    for (const [engId, eng] of Object.entries(engines)) {
+      const isCurrent = p && p.engine === engId;
+      rows.push([{
+        text: `${isCurrent ? '✅ ' : ''}${eng.icon} ${eng.name}`,
+        callback_data: `prov_set_engine_${providerKey}_${engId}`
+      }]);
+    }
+
+    rows.push([
+      { text: '« Back to Sites', callback_data: 'provider_menu' }
+    ]);
+
+    return rows;
   }
 
   // ──── BROWSER MODES SELECTION SUB-MENU ────
@@ -1018,6 +1118,7 @@ ${accountCards}
 ├ <code>/status</code> — Real-time worker status & countdown
 ├ <code>/stats</code> — Performance & success dashboard
 ├ <code>/balances</code> — Bright Data pool & accounts
+├ <code>/sites</code> / <code>/routing</code> — Sites toggle & per-site proxy routing
 ├ <code>/links</code> — Shortlink manager (add/remove)
 ├ <code>/last</code> — Last click inspection
 ├ <code>/skip</code> — Skip countdown delay immediately
@@ -1126,6 +1227,11 @@ ${accountCards}
         // ──── NAVIGATION ────
         case 'main_menu':
           await this.editMessage(chatId, msgId, this.getMainMenuText(), this.getMainMenuKeyboard());
+          await this.answerCallback(callbackQuery.id);
+          break;
+
+        case 'provider_menu':
+          await this.editMessage(chatId, msgId, this.getProviderMenuText(), this.getProviderMenuKeyboard());
           await this.answerCallback(callbackQuery.id);
           break;
 
@@ -1931,6 +2037,33 @@ The .env file will be updated automatically.</i>`,
             );
             await this.answerCallback(callbackQuery.id);
 
+          } else if (data.startsWith('prov_toggle_')) {
+            const key = data.replace('prov_toggle_', '');
+            const newState = providerManager.toggleProvider(key);
+            const p = providerManager.getProvider(key);
+            const stateLabel = newState ? '🟢 ACTIVE' : '🔴 DISABLED';
+            await this.answerCallback(callbackQuery.id, `${p ? p.name : key} is now ${stateLabel}!`, false);
+            await this.editMessage(chatId, msgId, this.getProviderMenuText(), this.getProviderMenuKeyboard());
+
+          } else if (data.startsWith('prov_engine_menu_')) {
+            const key = data.replace('prov_engine_menu_', '');
+            await this.editMessage(chatId, msgId, this.getProviderEngineText(key), this.getProviderEngineKeyboard(key));
+            await this.answerCallback(callbackQuery.id);
+
+          } else if (data.startsWith('prov_set_engine_')) {
+            const allProvKeys = Object.keys(providerManager.getAllProviders());
+            const provKey = allProvKeys.find(k => data.startsWith(`prov_set_engine_${k}_`));
+            if (provKey) {
+              const engId = data.replace(`prov_set_engine_${provKey}_`, '');
+              providerManager.setProviderEngine(provKey, engId);
+              const p = providerManager.getProvider(provKey);
+              const eng = providerManager.getEngineInfo(engId);
+              await this.answerCallback(callbackQuery.id, `✅ ${p ? p.name : provKey} routed via ${eng.shortLabel}!`, true);
+              await this.editMessage(chatId, msgId, this.getProviderMenuText(), this.getProviderMenuKeyboard());
+            } else {
+              await this.answerCallback(callbackQuery.id, '❌ Unknown provider', true);
+            }
+
           } else {
             await this.answerCallback(callbackQuery.id, '❓ Unknown action');
           }
@@ -1993,6 +2126,12 @@ The .env file will be updated automatically.</i>`,
 
       case '/links':
         await this.sendMessageWithKeyboard(this.getLinksMenuText(), this.getLinksMenuKeyboard());
+        break;
+
+      case '/sites':
+      case '/routing':
+      case '/providers':
+        await this.sendMessageWithKeyboard(this.getProviderMenuText(), this.getProviderMenuKeyboard());
         break;
 
       case '/skip':
@@ -2711,6 +2850,8 @@ The .env file will be updated automatically.</i>`,
     const slotTag = slotId ? ` <i>[Slot #${slotId}]</i>` : '';
     const modeInfo = getExecutionModeDisplay(data, proxyInfo);
     const accountLine = modeInfo.account ? `\n├ 👤 Account: <b>${modeInfo.account}</b>` : '';
+    const device = proxyInfo.device || proxyInfo.deviceLabel || data.device;
+    const deviceLine = device ? `\n├ 📱 Device: <b>${device}</b>` : '';
     const bwKb = proxyInfo.bandwidthKB ?? proxyInfo.dataUsedKb;
     const bwLine = (bwKb !== undefined && bwKb !== null) ? `\n├ 📦 Bandwidth: <code>${bwKb} KB</code>` : '';
 
@@ -2723,7 +2864,7 @@ The .env file will be updated automatically.</i>`,
 
 📊 <b>Session Details:</b>
 ├ 🌍 Geo: ${countryDisplay}
-├ ⚙️ Mode: <b>${modeInfo.modeText}</b>${accountLine}
+├ ⚙️ Mode: <b>${modeInfo.modeText}</b>${accountLine}${deviceLine}
 ├ 🌐 Exit IP: <code>${ip}</code>
 ├ ⏱️ Duration: <code>${durationSec}s</code>${bwLine}
 ├ 🔄 Cycle: <code>#${cycle}</code> [${linkIndex}/${totalLinks}]
@@ -2754,6 +2895,8 @@ The .env file will be updated automatically.</i>`,
     const slotTag = slotId ? ` <i>[Slot #${slotId}]</i>` : '';
     const modeInfo = getExecutionModeDisplay(data, proxyInfo);
     const accountLine = modeInfo.account ? `\n├ 👤 Account: <b>${modeInfo.account}</b>` : '';
+    const failDevice = proxyInfo.device || proxyInfo.deviceLabel || data.device;
+    const failDeviceLine = failDevice ? `\n├ 📱 Device: <b>${failDevice}</b>` : '';
     const bwKb = proxyInfo.bandwidthKB ?? proxyInfo.dataUsedKb;
     const bwLine = (bwKb !== undefined && bwKb !== null) ? `\n├ 📦 Bandwidth: <code>${bwKb} KB</code>` : '';
 
@@ -2766,7 +2909,7 @@ The .env file will be updated automatically.</i>`,
 
 📊 <b>Session Details:</b>
 ├ 🌍 Geo: ${countryDisplay}
-├ ⚙️ Mode: <b>${modeInfo.modeText}</b>${accountLine}
+├ ⚙️ Mode: <b>${modeInfo.modeText}</b>${accountLine}${failDeviceLine}
 ├ ⏱️ Duration: <code>${durationSec}s</code>${bwLine}
 ├ 🔄 Cycle: <code>#${cycle}</code> [${linkIndex}/${totalLinks}]
 ├ 📈 Total Rate: <b>${rate}%</b>

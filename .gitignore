@@ -8,4 +8,5 @@ logs/
 *.sh
 proxies.txt
 secret.txt
-
+*_cache.json
+shrinkme_cache.json

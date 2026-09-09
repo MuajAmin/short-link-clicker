@@ -187,6 +187,153 @@ function getRandomChromeUA() {
   };
 }
 
+const ANDROID_DEVICES = [
+  {
+    model: 'SM-S928B',
+    marketingName: 'Samsung Galaxy S24 Ultra',
+    androidVersion: 14,
+    hardwareConcurrency: 8,
+    deviceMemory: 12,
+    screen: { width: 412, height: 915, availWidth: 412, availHeight: 915, colorDepth: 24, pixelDepth: 24 },
+    viewport: { width: 412, height: 915, deviceScaleFactor: 3.5 },
+    webgl: {
+      vendor: 'Google Inc. (Qualcomm)',
+      renderer: 'ANGLE (Qualcomm, Adreno (TM) 750, OpenGL ES 3.2)'
+    }
+  },
+  {
+    model: 'SM-S918B',
+    marketingName: 'Samsung Galaxy S23 Ultra',
+    androidVersion: 14,
+    hardwareConcurrency: 8,
+    deviceMemory: 8,
+    screen: { width: 384, height: 854, availWidth: 384, availHeight: 854, colorDepth: 24, pixelDepth: 24 },
+    viewport: { width: 384, height: 854, deviceScaleFactor: 2.8125 },
+    webgl: {
+      vendor: 'Google Inc. (Qualcomm)',
+      renderer: 'ANGLE (Qualcomm, Adreno (TM) 740, OpenGL ES 3.2)'
+    }
+  },
+  {
+    model: 'Pixel 8 Pro',
+    marketingName: 'Google Pixel 8 Pro',
+    androidVersion: 14,
+    hardwareConcurrency: 9,
+    deviceMemory: 12,
+    screen: { width: 412, height: 915, availWidth: 412, availHeight: 915, colorDepth: 24, pixelDepth: 24 },
+    viewport: { width: 412, height: 915, deviceScaleFactor: 3.5 },
+    webgl: {
+      vendor: 'Google Inc. (ARM)',
+      renderer: 'ANGLE (ARM, Mali-G715 Immortalis MC11, OpenGL ES 3.2)'
+    }
+  },
+  {
+    model: 'Pixel 8',
+    marketingName: 'Google Pixel 8',
+    androidVersion: 14,
+    hardwareConcurrency: 8,
+    deviceMemory: 8,
+    screen: { width: 412, height: 915, availWidth: 412, availHeight: 915, colorDepth: 24, pixelDepth: 24 },
+    viewport: { width: 412, height: 915, deviceScaleFactor: 2.625 },
+    webgl: {
+      vendor: 'Google Inc. (ARM)',
+      renderer: 'ANGLE (ARM, Mali-G715, OpenGL ES 3.2)'
+    }
+  },
+  {
+    model: 'SM-A546B',
+    marketingName: 'Samsung Galaxy A54 5G',
+    androidVersion: 14,
+    hardwareConcurrency: 8,
+    deviceMemory: 8,
+    screen: { width: 412, height: 915, availWidth: 412, availHeight: 915, colorDepth: 24, pixelDepth: 24 },
+    viewport: { width: 412, height: 915, deviceScaleFactor: 2.625 },
+    webgl: {
+      vendor: 'Google Inc. (ARM)',
+      renderer: 'ANGLE (ARM, Mali-G68 MP5, OpenGL ES 3.2)'
+    }
+  },
+  {
+    model: 'SM-S901B',
+    marketingName: 'Samsung Galaxy S22',
+    androidVersion: 13,
+    hardwareConcurrency: 8,
+    deviceMemory: 8,
+    screen: { width: 360, height: 780, availWidth: 360, availHeight: 780, colorDepth: 24, pixelDepth: 24 },
+    viewport: { width: 360, height: 780, deviceScaleFactor: 3.0 },
+    webgl: {
+      vendor: 'Google Inc. (Qualcomm)',
+      renderer: 'ANGLE (Qualcomm, Adreno (TM) 730, OpenGL ES 3.2)'
+    }
+  },
+  {
+    model: '2210132G',
+    marketingName: 'Xiaomi 13 Pro',
+    androidVersion: 13,
+    hardwareConcurrency: 8,
+    deviceMemory: 12,
+    screen: { width: 393, height: 873, availWidth: 393, availHeight: 873, colorDepth: 24, pixelDepth: 24 },
+    viewport: { width: 393, height: 873, deviceScaleFactor: 3.0 },
+    webgl: {
+      vendor: 'Google Inc. (Qualcomm)',
+      renderer: 'ANGLE (Qualcomm, Adreno (TM) 740, OpenGL ES 3.2)'
+    }
+  },
+  {
+    model: 'CPH2449',
+    marketingName: 'OnePlus 11',
+    androidVersion: 14,
+    hardwareConcurrency: 8,
+    deviceMemory: 16,
+    screen: { width: 412, height: 915, availWidth: 412, availHeight: 915, colorDepth: 24, pixelDepth: 24 },
+    viewport: { width: 412, height: 915, deviceScaleFactor: 3.5 },
+    webgl: {
+      vendor: 'Google Inc. (Qualcomm)',
+      renderer: 'ANGLE (Qualcomm, Adreno (TM) 740, OpenGL ES 3.2)'
+    }
+  }
+];
+
+/**
+ * Generate a randomized authentic Android Chrome Mobile User-Agent and viewport configuration
+ * @returns {object}
+ */
+function getRandomAndroidUA() {
+  const version = CHROME_VERSIONS[Math.floor(Math.random() * CHROME_VERSIONS.length)];
+  const dev = ANDROID_DEVICES[Math.floor(Math.random() * ANDROID_DEVICES.length)];
+
+  const userAgent = `Mozilla/5.0 (Linux; Android ${dev.androidVersion}; ${dev.model}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${version.full} Mobile Safari/537.36`;
+  const secChUa = `"Google Chrome";v="${version.major}", "Chromium";v="${version.major}", "Not_A Brand";v="24"`;
+
+  return {
+    userAgent,
+    majorVersion: version.major,
+    fullVersion: version.full,
+    os: `Android ${dev.androidVersion}`,
+    platform: 'Linux armv8l',
+    secChUa,
+    secChUaPlatform: '"Android"',
+    secChUaMobile: '?1',
+    secChUaPlatformVersion: `"${dev.androidVersion}.0.0"`,
+    secChUaModel: `"${dev.model}"`,
+    isMobile: true,
+    hasTouch: true,
+    maxTouchPoints: 5,
+    deviceType: 'android',
+    deviceModel: dev.model,
+    deviceLabel: `Android (${dev.marketingName})`,
+    androidVersion: dev.androidVersion,
+    hardwareConcurrency: dev.hardwareConcurrency,
+    deviceMemory: dev.deviceMemory,
+    screen: dev.screen,
+    viewport: dev.viewport,
+    screenOrientation: { angle: 0, type: 'portraitPrimary' },
+    webgl: dev.webgl,
+    canvasNoiseSeed: Math.floor(Math.random() * 1000000) + 1,
+    audioNoiseSeed: Math.floor(Math.random() * 1000000) + 1
+  };
+}
+
 /**
  * Apply stealth patches (WebRTC leak protection, UA, platform, screen/viewport, webdriver override, WebGL, plugins) to a Puppeteer page
  * @param {object} page - Puppeteer Page instance
@@ -195,7 +342,7 @@ function getRandomChromeUA() {
  * @returns {Promise<object>} The active UA configuration
  */
 async function applyBrowserStealth(page, uaConfig = null, cdpSession = null) {
-  const config = uaConfig || getRandomChromeUA();
+  const config = uaConfig || getRandomAndroidUA();
 
   if (!page) return config;
 
@@ -206,15 +353,40 @@ async function applyBrowserStealth(page, uaConfig = null, cdpSession = null) {
     } catch (_) {}
   }
 
+  // Set CDP Network UserAgent and Client Hints Metadata Override
+  if (cdpSession && typeof cdpSession.send === 'function') {
+    try {
+      const uadBrands = [
+        { brand: 'Google Chrome', version: String(config.majorVersion || 131) },
+        { brand: 'Chromium', version: String(config.majorVersion || 131) },
+        { brand: 'Not_A Brand', version: '24' }
+      ];
+      await cdpSession.send('Network.setUserAgentOverride', {
+        userAgent: config.userAgent,
+        platform: config.platform || (config.isMobile ? 'Linux armv8l' : 'Win32'),
+        userAgentMetadata: {
+          brands: uadBrands,
+          fullVersion: config.fullVersion || `${config.majorVersion || 131}.0.0.0`,
+          platform: config.isMobile ? 'Android' : (config.platform === 'MacIntel' ? 'macOS' : (config.platform && config.platform.includes('Linux') ? 'Linux' : 'Windows')),
+          platformVersion: config.isMobile ? `${config.androidVersion || 14}.0.0` : '10.0.0',
+          architecture: config.isMobile ? '' : 'x86',
+          model: config.deviceModel || '',
+          mobile: Boolean(config.isMobile),
+          bitness: '64'
+        }
+      }).catch(() => {});
+    } catch (_) {}
+  }
+
   // Set page viewport dimensions
   if (typeof page.setViewport === 'function' && config.viewport) {
     try {
       await page.setViewport({
         width: config.viewport.width,
         height: config.viewport.height,
-        deviceScaleFactor: config.viewport.deviceScaleFactor || 1,
-        isMobile: false,
-        hasTouch: false
+        deviceScaleFactor: config.viewport.deviceScaleFactor || (config.isMobile ? 3 : 1),
+        isMobile: Boolean(config.isMobile),
+        hasTouch: Boolean(config.hasTouch)
       });
     } catch (_) {}
   }
@@ -225,12 +397,22 @@ async function applyBrowserStealth(page, uaConfig = null, cdpSession = null) {
       await cdpSession.send('Emulation.setDeviceMetricsOverride', {
         width: config.viewport.width,
         height: config.viewport.height,
-        deviceScaleFactor: config.viewport.deviceScaleFactor || 1,
-        mobile: false,
+        deviceScaleFactor: config.viewport.deviceScaleFactor || (config.isMobile ? 3 : 1),
+        mobile: Boolean(config.isMobile),
         screenWidth: config.screen.width,
         screenHeight: config.screen.height,
-        screenOrientation: { angle: 0, type: 'landscapePrimary' }
+        screenOrientation: config.screenOrientation || {
+          angle: 0,
+          type: config.isMobile ? 'portraitPrimary' : 'landscapePrimary'
+        }
       }).catch(() => {});
+
+      if (config.hasTouch) {
+        await cdpSession.send('Emulation.setTouchEmulationEnabled', {
+          enabled: true,
+          maxTouchPoints: config.maxTouchPoints || 5
+        }).catch(() => {});
+      }
     } catch (_) {}
   }
 
@@ -289,18 +471,66 @@ async function applyBrowserStealth(page, uaConfig = null, cdpSession = null) {
             }
           } catch (_) {}
 
-          // ── 2. Platform Alignment ──
+          // ── 2. Platform & Mobile Alignment ──
           try {
-            if (window.Navigator && window.Navigator.prototype) {
-              Object.defineProperty(window.Navigator.prototype, 'platform', {
-                get: makeNative(function platform() { return cfg.platform || 'Win32'; }, 'get platform'),
+            const platformStr = cfg.platform || (cfg.isMobile ? 'Linux armv8l' : 'Win32');
+            const navProto = (window.Navigator && window.Navigator.prototype) || navigator;
+
+            Object.defineProperty(navProto, 'platform', {
+              get: makeNative(function platform() { return platformStr; }, 'get platform'),
+              configurable: true
+            });
+
+            // AppVersion alignment with UserAgent
+            if (cfg.userAgent) {
+              const appVer = cfg.userAgent.replace(/^Mozilla\//, '');
+              Object.defineProperty(navProto, 'appVersion', {
+                get: makeNative(function appVersion() { return appVer; }, 'get appVersion'),
                 configurable: true
               });
-            } else {
-              Object.defineProperty(navigator, 'platform', {
-                get: makeNative(function platform() { return cfg.platform || 'Win32'; }, 'get platform'),
+            }
+
+            // Touch points & touch events (Authentic Android Mobile)
+            const touchPts = cfg.maxTouchPoints !== undefined ? cfg.maxTouchPoints : (cfg.isMobile ? 5 : 0);
+            Object.defineProperty(navProto, 'maxTouchPoints', {
+              get: makeNative(function maxTouchPoints() { return touchPts; }, 'get maxTouchPoints'),
+              configurable: true
+            });
+
+            if (cfg.hasTouch && !('ontouchstart' in window)) {
+              window.ontouchstart = null;
+            }
+
+            // UserAgentData (Client Hints API mobile/platform alignment)
+            if (window.navigator && window.navigator.userAgentData) {
+              const isMob = Boolean(cfg.isMobile);
+              const platName = isMob ? 'Android' : (cfg.platform === 'MacIntel' ? 'macOS' : (cfg.platform && cfg.platform.includes('Linux') ? 'Linux' : 'Windows'));
+
+              Object.defineProperty(window.navigator.userAgentData, 'mobile', {
+                get: makeNative(function mobile() { return isMob; }, 'get mobile'),
                 configurable: true
               });
+
+              Object.defineProperty(window.navigator.userAgentData, 'platform', {
+                get: makeNative(function platform() { return platName; }, 'get platform'),
+                configurable: true
+              });
+
+              const origGetValues = window.navigator.userAgentData.getHighEntropyValues;
+              if (origGetValues) {
+                window.navigator.userAgentData.getHighEntropyValues = makeNative(async function getHighEntropyValues(hints) {
+                  const res = await origGetValues.call(this, hints);
+                  if (isMob) {
+                    res.mobile = true;
+                    res.platform = 'Android';
+                    if (hints && hints.includes('model') && cfg.deviceModel) res.model = cfg.deviceModel;
+                    if (hints && hints.includes('platformVersion') && cfg.androidVersion) res.platformVersion = `${cfg.androidVersion}.0.0`;
+                    if (hints && hints.includes('architecture')) res.architecture = '';
+                    if (hints && hints.includes('bitness')) res.bitness = '64';
+                  }
+                  return res;
+                }, 'getHighEntropyValues');
+              }
             }
           } catch (_) {}
 
@@ -771,7 +1001,9 @@ module.exports = {
   PLATFORMS,
   WEBGL_PROFILES,
   SCREEN_RESOLUTIONS,
+  ANDROID_DEVICES,
   getRandomScreenResolution,
   getRandomChromeUA,
+  getRandomAndroidUA,
   applyBrowserStealth
 };

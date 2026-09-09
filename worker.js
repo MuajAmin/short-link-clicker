@@ -28,17 +28,19 @@ const { expandGplinks } = require('./expandGplinks');
 const { expandDroplink, isDroplink } = require('./expandDroplink');
 const { expandShrinkme, isShrinkme } = require('./expandShrinkme');
 const { expandOuo, isOuo } = require('./expandOuo');
+const { expandCpmlink, isCpmlink } = require('./expandCpmlink');
 
 function isGplinks(url) {
   return /gplinks?\.(co|com)/i.test(url);
 }
 
 const bdPool = require('./brightDataPool');
+const providerManager = require('./providerManager');
 const { bandwidthController } = require('./bandwidthController');
 const AsyncBufferedLogger = require('./asyncLogger');
 
 /**
- * Expand shortlinks using the appropriate provider engine (GPLinks, Droplink, ShrinkMe, or ouo.io)
+ * Expand shortlinks using the appropriate provider engine (GPLinks, Droplink, ShrinkMe, ouo.io, or CPMLink)
  */
 async function expandLink(url, options = {}) {
   if (isDroplink(url)) {
@@ -49,6 +51,9 @@ async function expandLink(url, options = {}) {
   }
   if (isOuo(url)) {
     return await expandOuo(url, options);
+  }
+  if (isCpmlink(url)) {
+    return await expandCpmlink(url, options);
   }
   return await expandGplinks(url, options);
 }
@@ -525,18 +530,20 @@ function interleaveByDomain(links) {
 }
 
 /**
- * Gets the interleaved link list, regenerating only when links.txt content changes
+ * Gets the interleaved link list, regenerating when links.txt or provider configuration changes
  * @returns {string[]}
  */
 function getInterleavedLinks() {
   const rawLinks = readLinks(LINKS_FILE);
-  const fingerprint = rawLinks.join('|');
+  // Filter out any links whose provider is currently disabled
+  const activeLinks = rawLinks.filter(l => providerManager.isLinkActive(l));
+  const fingerprint = activeLinks.join('|') + '::' + providerManager.getConfigFingerprint();
 
   if (fingerprint !== _lastLinksFingerprint || _interleavedLinks.length === 0) {
-    _interleavedLinks = interleaveByDomain(rawLinks);
+    _interleavedLinks = interleaveByDomain(activeLinks);
     _lastLinksFingerprint = fingerprint;
     if (_interleavedLinks.length > 0) {
-      logInfo(`[LinkDistributor] Interleaved ${_interleavedLinks.length} links across ${new Set(rawLinks.map(getLinkDomain)).size} domains to prevent same-site collisions.`);
+      logInfo(`[LinkDistributor] Interleaved ${_interleavedLinks.length} active links across ${new Set(activeLinks.map(getLinkDomain)).size} domains.`);
     }
     // Reset index on re-shuffle to avoid out-of-bounds
     if (globalLinkIndex >= _interleavedLinks.length) {
@@ -669,11 +676,28 @@ async function runSlot(slotId) {
     const currentLink = item.link;
     const clickStartTime = Date.now();
 
+    // Check if provider is enabled
+    const providerKey = providerManager.getProviderKey(currentLink);
+    if (!providerManager.isProviderEnabled(providerKey)) {
+      logInfo(`[Slot #${slotId}] Skipping ${currentLink} (Provider "${providerKey}" is currently disabled).`);
+      await slotSleep(slotId, 1000);
+      continue;
+    }
+
+    const providerEngine = providerManager.getProviderEngine(providerKey);
+    const engineInfo = providerManager.getEngineInfo(providerEngine);
+    const isBrowserApi = providerEngine === 'scraping_browser';
+    const initialEngineMode = isBrowserApi ? 'scraping_browser' : 'local';
+    const slotEngineMode = initialEngineMode;
+    const initialEngine = isBrowserApi ? 'Browser API' : (providerEngine === 'rainproxy' ? 'RainProxy' : 'Proxy');
+    const modeTag = `${engineInfo.icon} ${engineInfo.shortLabel}`;
+
     slot.state = 'RESOLVING';
     slot.link = currentLink;
     slot.cycle = item.cycle;
     slot.linkIndex = item.linkIndex;
     slot.totalLinks = item.totalLinks;
+    slot.mode = initialEngineMode;
 
     // Synchronize global status view for dashboard
     stats.currentStatus.state = 'ACTIVE';
@@ -681,21 +705,6 @@ async function runSlot(slotId) {
     stats.currentStatus.cycle = item.cycle;
     stats.currentStatus.linkIndex = item.linkIndex;
     stats.currentStatus.totalLinks = item.totalLinks;
-
-    // Determine engine mode for this slot (supports Dual Mode: Odd = Cloud SBR, Even = Local Proxy)
-    const globalMode = (process.env.BROWSER_MODE || 'scraping_browser').toLowerCase();
-    const activeConcurrency = parseInt(process.env.CONCURRENCY || '2', 10);
-    let slotEngineMode = globalMode;
-    if (globalMode === 'dual') {
-      const isCloud = activeConcurrency > 1
-        ? (slotId % 2 === 1)
-        : ((item.linkIndex || 0) % 2 === 1);
-      slotEngineMode = isCloud ? 'scraping_browser' : 'local';
-    }
-    const modeTag = slotEngineMode === 'scraping_browser'
-      ? (globalMode === 'dual' ? '☁️ Cloud API [Dual]' : '☁️ Cloud API')
-      : (globalMode === 'dual' ? '🖥️ Local Proxy [Dual]' : '🖥️ Local Proxy');
-    slot.mode = slotEngineMode;
 
     // Allocate an anti-collision country exclusively for this slot
     let targetCountry = allocateCountryForSlot(slotId, currentLink);
@@ -711,14 +720,6 @@ async function runSlot(slotId) {
     let isSuccess = false;
     let finalResult = '';
     let durationMs = 0;
-
-    const isTurnstileLink = isOuo(currentLink) || isGplinks(currentLink);
-    const initialEngineMode = isTurnstileLink
-      ? 'scraping_browser'
-      : (isDroplink(currentLink) || isShrinkme(currentLink) ? 'local' : slotEngineMode);
-    const initialEngine = (initialEngineMode === 'scraping_browser' || isTurnstileLink)
-      ? 'Browser API'
-      : 'Proxy';
 
     let expandContext = {
       proxyDetails: {
@@ -746,7 +747,8 @@ async function runSlot(slotId) {
             context: expandContext,
             country: countryToUse,
             slotId,
-            mode: overrideMode || (isTurnstileLink ? 'scraping_browser' : initialEngineMode),
+            mode: overrideMode || (isBrowserApi ? 'scraping_browser' : initialEngineMode),
+            proxyEngine: providerEngine,
             excludeAccountIds: failedAccountIds
           }),
           timeoutPromise
@@ -761,6 +763,8 @@ async function runSlot(slotId) {
       } catch (firstErr) {
         const isAccountError = firstErr.message && (
           firstErr.message.includes('407') ||
+          firstErr.message.includes('403') ||
+          firstErr.message.includes('Unexpected server response') ||
           firstErr.message.includes('Zone not found') ||
           firstErr.message.includes('Proxy Authentication Required') ||
           firstErr.message.includes('suspended') ||
@@ -827,7 +831,32 @@ async function runSlot(slotId) {
             firstErr.message.includes('without Earn') ||
             firstErr.message.includes('because proxy') ||
             firstErr.message.includes('not unique') ||
-            firstErr.message.includes('flagged proxy/hosting ASNs')
+            firstErr.message.includes('flagged proxy/hosting ASNs') ||
+            firstErr.message.includes('Failed to resolve Blog 2 redirect location') ||
+            firstErr.message.includes('Failed to extract Blog 1 URL') ||
+            firstErr.message.includes('Themezon') ||
+            firstErr.message.includes('Bad Request.') ||
+            firstErr.message.includes('ShrinkMe error') ||
+            firstErr.message.includes('Destination host did not contain #go-link form') ||
+            firstErr.message.includes('Unexpected Status 502') ||
+            firstErr.message.includes('proxy_error') ||
+            firstErr.message.includes('peer_err') ||
+            firstErr.message.includes('a2a_exception') ||
+            firstErr.message.includes('EPROTO') ||
+            firstErr.message.includes('wrong version number') ||
+            firstErr.message.includes('SSL routines') ||
+            firstErr.message.includes('tlsv1 alert') ||
+            firstErr.message.includes('ECONNRESET') ||
+            firstErr.message.includes('socket hang up') ||
+            firstErr.message.includes('Client network socket disconnected') ||
+            firstErr.message.includes('ETIMEDOUT') ||
+            firstErr.message.includes('ESOCKETTIMEDOUT') ||
+            firstErr.message.includes('ECONNREFUSED') ||
+            firstErr.message.includes('EHOSTUNREACH') ||
+            firstErr.message.includes('ENETUNREACH') ||
+            firstErr.message.includes('premature close') ||
+            firstErr.message.includes('certificate') ||
+            firstErr.message.includes('EPIPE')
           );
           if (isRetryable && isRunning && !isPaused) {
             // If Turnstile, ouo, proxy flagged, or connection failed on this account/IP, avoid retrying with the same account
@@ -840,6 +869,12 @@ async function runSlot(slotId) {
                 firstErr.message.includes('without Earn') ||
                 firstErr.message.includes('because proxy') ||
                 firstErr.message.includes('not unique') ||
+                firstErr.message.includes('Failed to resolve Blog 2 redirect location') ||
+                firstErr.message.includes('Failed to extract Blog 1 URL') ||
+                firstErr.message.includes('Themezon') ||
+                firstErr.message.includes('Bad Request.') ||
+                firstErr.message.includes('Unexpected Status 502') ||
+                firstErr.message.includes('proxy_error') ||
                 firstErr.message.includes('flagged proxy/hosting ASNs')) {
               let badAccountId = expandContext.proxyDetails ? expandContext.proxyDetails.accountId : null;
               if (!badAccountId) {
@@ -860,18 +895,33 @@ async function runSlot(slotId) {
               firstErr.message.includes('without Earn') ||
               firstErr.message.includes('because proxy') ||
               firstErr.message.includes('not unique') ||
-              firstErr.message.includes('flagged proxy/hosting ASNs')
+              firstErr.message.includes('flagged proxy/hosting ASNs') ||
+              firstErr.message.includes('Failed to resolve Blog 2 redirect location') ||
+              firstErr.message.includes('Failed to extract Blog 1 URL') ||
+              firstErr.message.includes('Themezon') ||
+              firstErr.message.includes('Bad Request.') ||
+              firstErr.message.includes('Destination host did not contain #go-link form') ||
+              firstErr.message.includes('Unexpected Status 502') ||
+              firstErr.message.includes('proxy_error') ||
+              firstErr.message.includes('peer_err') ||
+              firstErr.message.includes('EPROTO') ||
+              firstErr.message.includes('wrong version number') ||
+              firstErr.message.includes('SSL routines') ||
+              firstErr.message.includes('tlsv1 alert') ||
+              firstErr.message.includes('ECONNRESET') ||
+              firstErr.message.includes('socket hang up') ||
+              firstErr.message.includes('Client network socket disconnected')
             );
             const retryPauseSec = isProxyIssue ? 1.5 : 5;
             logWarning(`[Slot #${slotId}] Attempt failed on ${currentLink} (${firstErr.message}). Retrying once with fresh session in ${retryPauseSec}s...`);
             await slotSleep(slotId, Math.round(retryPauseSec * 1000));
 
-            // For Turnstile-protected links (GPLinks, Ouo), always stay on Scraping Browser with rotated account
+            // For Browser API links, stay on Scraping Browser with rotated account
             let retryEngine = initialEngine;
             let retryEngineMode = initialEngineMode;
-            let retryModeArg = slotEngineMode;
+            let retryModeArg = isBrowserApi ? 'scraping_browser' : initialEngineMode;
 
-            if (isTurnstileLink) {
+            if (isBrowserApi) {
               retryEngine = 'Browser API';
               retryEngineMode = 'scraping_browser';
               retryModeArg = 'scraping_browser';
@@ -981,12 +1031,12 @@ async function runSlot(slotId) {
       stats.countryStats[countryCode] = (stats.countryStats[countryCode] || 0) + 1;
     }
 
-    const isBrowserApi =
+    const isBrowserClick =
       proxyInfo.mode === 'scraping_browser' ||
       proxyInfo.engine === 'Browser API' ||
       initialEngineMode === 'scraping_browser' ||
-      isTurnstileLink;
-    const logModeTag = isBrowserApi ? '☁️ Cloud API' : '🖥️ Local Proxy';
+      isBrowserApi;
+    const logModeTag = isBrowserClick ? '☁️ Cloud API' : '🖥️ Local Proxy';
 
     stats.lastClick = {
       attempt: stats.totalAttempts,
@@ -995,9 +1045,9 @@ async function runSlot(slotId) {
       link: currentLink,
       result: finalResult,
       country: countryCode,
-      ip: proxyInfo.ip || (isBrowserApi ? 'ScrapingBrowser' : 'Unknown'),
-      isp: proxyInfo.isp || (isBrowserApi ? 'Bright Data Scraping Browser' : 'Bright Data ISP'),
-      mode: isBrowserApi ? 'Browser API' : 'Proxy',
+      ip: proxyInfo.ip || (isBrowserClick ? 'ScrapingBrowser' : 'Unknown'),
+      isp: proxyInfo.isp || (isBrowserClick ? 'Bright Data Scraping Browser' : 'Bright Data ISP'),
+      mode: isBrowserClick ? 'Browser API' : 'Proxy',
       account: proxyInfo.accountName || (proxyInfo.accountId ? `Account #${proxyInfo.accountId}` : null),
       durationMs,
       timestamp: Date.now()

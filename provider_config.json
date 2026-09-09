@@ -1,0 +1,61 @@
+{
+  "droplink": {
+    "id": "droplink",
+    "name": "Droplink",
+    "enabled": false,
+    "engine": "rainproxy",
+    "domains": [
+      "droplink.co",
+      "droplink.net",
+      "droplink.org",
+      "droplink.me"
+    ]
+  },
+  "shrinkme": {
+    "id": "shrinkme",
+    "name": "ShrinkMe",
+    "enabled": false,
+    "engine": "bright_isp",
+    "domains": [
+      "shrinkme.click",
+      "shrinkme.io",
+      "shrinkme.net",
+      "shrinkme.org",
+      "shrinkme.me",
+      "mrproblogger.com"
+    ]
+  },
+  "gplinks": {
+    "id": "gplinks",
+    "name": "GPLinks",
+    "enabled": true,
+    "engine": "scraping_browser",
+    "domains": [
+      "gplinks.co",
+      "gplinks.com",
+      "gplink.co"
+    ]
+  },
+  "ouo": {
+    "id": "ouo",
+    "name": "ouo.io",
+    "enabled": true,
+    "engine": "scraping_browser",
+    "domains": [
+      "ouo.io",
+      "ouo.press"
+    ]
+  },
+  "cpmlink": {
+    "id": "cpmlink",
+    "name": "CPMLink",
+    "enabled": true,
+    "engine": "scraping_browser",
+    "domains": [
+      "cpmlink.co",
+      "cpmlink.pro",
+      "cpmlink.net",
+      "cpm.link"
+    ]
+  }
+}

@@ -63,7 +63,13 @@ function getAccounts() {
   }
 
   // Auto-discover Account 2, 3, 4, 5, 6... (suffixed with _N)
+  const disabledAccountIds = (process.env.DISABLED_ACCOUNT_IDS || '2')
+    .split(',')
+    .map(s => parseInt(s.trim(), 10))
+    .filter(n => !isNaN(n));
+
   for (let n = 2; n <= 99; n++) {
+    if (disabledAccountIds.includes(n)) continue;
     const userKey = `BRD_BROWSER_USERNAME_${n}`;
     const passKey = `BRD_BROWSER_PASSWORD_${n}`;
     const user = process.env[userKey];
@@ -301,8 +307,9 @@ function markAccountFailed(accountId, reason, cooldownMs = DEFAULT_COOLDOWN_MS) 
 
   const existing = accountHealth.get(id) || {};
   const count = (Number(existing.consecutiveFails) || 0) + 1;
-  const baseCooldown = (typeof cooldownMs === 'number' && cooldownMs > 0) ? cooldownMs : DEFAULT_COOLDOWN_MS;
-  const cooldown = baseCooldown * Math.min(count, 4); // progressive cooldown up to 1 hr
+  const isHardFailure = String(reason).includes('403') || String(reason).includes('suspended');
+  const baseCooldown = isHardFailure ? (24 * 60 * 60 * 1000) : ((typeof cooldownMs === 'number' && cooldownMs > 0) ? cooldownMs : DEFAULT_COOLDOWN_MS);
+  const cooldown = isHardFailure ? baseCooldown : baseCooldown * Math.min(count, 4);
 
   accountHealth.set(id, {
     isHealthy: false,

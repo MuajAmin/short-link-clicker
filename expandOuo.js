@@ -21,7 +21,7 @@ const PROXIES_FILE = path.join(__dirname, 'proxies.txt');
 
 const bdPool = require('./brightDataPool');
 const { applyBrowserGeoSpoof } = require('./geoSpoof');
-const { applyBrowserStealth, getRandomChromeUA } = require('./userAgent');
+const { applyBrowserStealth, getRandomChromeUA, getRandomAndroidUA } = require('./userAgent');
 const { getRandomOrganicReferrer } = require('./referrer');
 const { warmBrowserSession } = require('./browserWarming');
 
@@ -203,8 +203,8 @@ async function expandOuo(shortlinkUrl, options = {}) {
   log(`🚀 Starting expansion for token: ${token} (${shortlinkUrl}) [${sbrConfig.accountName}]`);
   log(`🌍 Proxy Country: ${sbrConfig.country}, Session: ${sbrConfig.sessionId}`);
 
-  const sessionUa = options.uaConfig || getRandomChromeUA();
-  log(`[Fingerprint] Screen: ${sessionUa.screen?.width}x${sessionUa.screen?.height} | Viewport: ${sessionUa.viewport?.width}x${sessionUa.viewport?.height} (Scale: ${sessionUa.viewport?.deviceScaleFactor}) | Mem: ${sessionUa.deviceMemory}GB | Cores: ${sessionUa.hardwareConcurrency}`);
+  const sessionUa = options.uaConfig || getRandomAndroidUA();
+  log(`[Fingerprint] Device: ${sessionUa.deviceLabel || 'Android Mobile'} (${sessionUa.deviceModel || 'Android'}) | Screen: ${sessionUa.screen?.width}x${sessionUa.screen?.height} | Viewport: ${sessionUa.viewport?.width}x${sessionUa.viewport?.height} (Scale: ${sessionUa.viewport?.deviceScaleFactor}) | Mem: ${sessionUa.deviceMemory}GB | Cores: ${sessionUa.hardwareConcurrency}`);
 
   const proxyDetails = {
     country: sbrConfig.country,
@@ -217,7 +217,9 @@ async function expandOuo(shortlinkUrl, options = {}) {
     accountName: sbrConfig.accountName,
     bandwidthKB: 0,
     mode: 'scraping_browser',
-    engine: 'Browser API'
+    engine: 'Browser API',
+    device: sessionUa.deviceLabel || 'Android (Mobile)',
+    deviceType: 'Android'
   };
 
   if (options.context) {
@@ -236,6 +238,8 @@ async function expandOuo(shortlinkUrl, options = {}) {
     } catch (connErr) {
       const isAuthOrSuspended = connErr.message && (
         connErr.message.includes('407') ||
+        connErr.message.includes('403') ||
+        connErr.message.includes('Unexpected server response') ||
         connErr.message.includes('authentication') ||
         connErr.message.includes('suspended') ||
         connErr.message.includes('Zone not found')
@@ -252,7 +256,9 @@ async function expandOuo(shortlinkUrl, options = {}) {
       await page.setViewport({
         width: sessionUa.viewport.width,
         height: sessionUa.viewport.height,
-        deviceScaleFactor: sessionUa.viewport.deviceScaleFactor || 1
+        deviceScaleFactor: sessionUa.viewport.deviceScaleFactor || (sessionUa.isMobile ? 3 : 1),
+        isMobile: Boolean(sessionUa.isMobile),
+        hasTouch: Boolean(sessionUa.hasTouch)
       });
     }
 

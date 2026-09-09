@@ -30,18 +30,18 @@ https://droplink.co/9y9eC
 https://droplink.co/D7zup
 
 # ==========================================
-# ShrinkMe (10 links)
+# ShrinkMe (10 links - DISABLED: Payout Canceled)
 # ==========================================
-https://shrinkme.click/2uVeH
-https://shrinkme.click/acvVy
-https://shrinkme.click/y95vW
-https://shrinkme.click/Rd04u2PX
-https://shrinkme.click/UH42C
-https://shrinkme.click/mmF2Bru
-https://shrinkme.click/MB2H8
-https://shrinkme.click/vlMVUQbd
-https://shrinkme.click/VNlQDIw
-https://shrinkme.click/wGcRUCeV
+# https://shrinkme.click/2uVeH
+# https://shrinkme.click/acvVy
+# https://shrinkme.click/y95vW
+# https://shrinkme.click/Rd04u2PX
+# https://shrinkme.click/UH42C
+# https://shrinkme.click/mmF2Bru
+# https://shrinkme.click/MB2H8
+# https://shrinkme.click/vlMVUQbd
+# https://shrinkme.click/VNlQDIw
+# https://shrinkme.click/wGcRUCeV
 
 # ==========================================
 # ouo.io / ouo.press (10 links)
@@ -56,3 +56,8 @@ https://ouo.io/aKjyHh
 https://ouo.io/goMYdL
 https://ouo.io/9F4zao
 https://ouo.io/A0eb4O
+
+# ==========================================
+# CPMLink (cpmlink.co / cpmlink.pro)
+# ==========================================
+https://cpmlink.co/5pWEwu
