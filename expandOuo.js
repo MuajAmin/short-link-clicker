@@ -47,7 +47,7 @@ const BLOCKED_DOMAINS_OUO = [
   'uuidksinc.net', 'adexchangerapid.com', 'adexchanger.com',
   'aads.com', 'a-ads.com', 'displayvertising.com', 'runative-syndicate.com',
   'runative.com', 'pubadx.one', 'adskeeper.com', 'acscdn.com',
-  'adsco.re', 'ay267.com', 'bblaa.com', 'luugy.com', 'alwingulla.com',
+  'ay267.com', 'bblaa.com', 'luugy.com', 'alwingulla.com',
   'rtbhouse.com', 'smartadserver.com', 'creativecdn.com', 'bidswitch.net',
   'openx.net', 'ad-delivery.net', 'trafficfactory.biz'
 ];
@@ -66,16 +66,57 @@ function isOuo(url) {
   return /ouo\.(io|press)/i.test(url);
 }
 
+const OUO_SYSTEM_ROUTES = new Set([
+  'shorten', 'payout-rates', 'login', 'signup', 'auth', 'cookie-policy',
+  'privacy-policy', 'terms', 'contact', 'links', 'faq', 'about', 'blog',
+  'xreallcygo', 'go', 'st'
+]);
+
 /**
  * Extract ouo token from URL
  */
 function extractToken(url) {
   try {
     const match = url.match(/ouo\.(?:io|press)\/(?:go\/)?([a-zA-Z0-9_-]+)/i);
-    return match ? match[1] : '';
+    if (!match) return '';
+    const candidate = match[1].toLowerCase();
+    if (OUO_SYSTEM_ROUTES.has(candidate)) return '';
+    return match[1];
   } catch (_) {
     return '';
   }
+}
+
+/**
+ * Check if a URL or page state represents an ouo error or not-found page
+ */
+function isOuoErrorUrl(url, title = '') {
+  if (!url || typeof url !== 'string') return false;
+  const lowerUrl = url.toLowerCase();
+  const lowerTitle = (title || '').toLowerCase();
+  return lowerUrl.includes('/shorten') ||
+         lowerTitle.includes('link not found') ||
+         (lowerUrl.includes('ouo.') && lowerTitle.includes('error'));
+}
+
+/**
+ * Check if a URL or page state represents the ouo homepage
+ */
+function isOuoHomepage(url, title = '') {
+  if (!url || typeof url !== 'string') return false;
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    if (host.includes('ouo.io') || host.includes('ouo.press')) {
+      const p = parsed.pathname.replace(/\/+$/, '');
+      if (p === '' || p === '/' || p === '/shorten') return true;
+    }
+  } catch (_) {
+    if (url.endsWith('ouo.io/') || url.endsWith('ouo.io') || url.endsWith('ouo.press/') || url.endsWith('ouo.press')) return true;
+  }
+  const lowerTitle = (title || '').toLowerCase();
+  if (lowerTitle.includes('shorten urls and earn money')) return true;
+  return false;
 }
 
 /**
@@ -97,7 +138,7 @@ const AD_REDIRECT_DOMAINS = [
   'uuidksinc.net', 'adexchangerapid.com', 'adexchanger.com',
   'aads.com', 'a-ads.com', 'displayvertising.com', 'runative-syndicate.com',
   'runative.com', 'pubadx.one', 'adskeeper.com', 'acscdn.com',
-  'adsco.re', 'excavatenearbywand.com', 'cuplikenominee.com',
+  'excavatenearbywand.com', 'cuplikenominee.com',
   'walnutneckvariability.com', 'coosync.com', 'adscholars.com',
   'doubleclick.net', 'googlesyndication.com', 'google-analytics.com',
   'popcash.net', 'propellerads.com', 'exoclick.com', 'adsterra.com',
@@ -151,8 +192,8 @@ function isValidExternalUrl(url) {
   if (trimmed.startsWith('chrome-error://') || trimmed.startsWith('chrome://')) return false;
   if (trimmed.includes('about:blank') || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) return false;
   if (isOuoDomain(trimmed)) return false;
-  // Cloudflare challenge platform URLs must never be treated as valid destination
-  if (trimmed.includes('challenges.cloudflare.com') ||
+  // Cloudflare challenge platform and infrastructure URLs must never be treated as valid destination
+  if (trimmed.includes('cloudflare.com') ||
       trimmed.includes('challenge-platform') ||
       trimmed.includes('cf-browser-verification')) {
     return false;
@@ -286,8 +327,7 @@ async function expandOuo(shortlinkUrl, options = {}) {
     // Setup CDP Fetch interception to block ads, trackers, and images to save bandwidth
     const cdpSession = await page.createCDPSession();
 
-    // Anti-Detection: Timezone, Locale & Stealth Spoofing matching SBR country
-    await applyBrowserGeoSpoof(page, cdpSession, sbrConfig.country || 'us');
+    // Anti-Detection: Apply browser stealth profile (Geo is natively managed by Scraping Browser)
     await applyBrowserStealth(page, sessionUa, cdpSession);
 
     await cdpSession.send('Fetch.enable', {
@@ -310,6 +350,20 @@ async function expandOuo(shortlinkUrl, options = {}) {
       // ── Response Stage: Strip Bright Data proxy signature headers ──
       if (responseStatusCode !== undefined) {
         try {
+          const reqUrl = (request?.url || '').toLowerCase();
+          const isVerification = reqUrl.includes('challenges.cloudflare.com') ||
+            reqUrl.includes('challenge-platform') ||
+            reqUrl.includes('cdn-cgi') ||
+            reqUrl.includes('adsco.re') ||
+            reqUrl.includes('recaptcha') ||
+            reqUrl.includes('google.com/recaptcha') ||
+            reqUrl.includes('gstatic.com/recaptcha') ||
+            reqUrl.includes('hcaptcha.com');
+          if (isVerification) {
+            await cdpSession.send('Fetch.continueResponse', { requestId }).catch(() => {});
+            return;
+          }
+
           if (responseHeaders && Array.isArray(responseHeaders)) {
             const hasBrd = responseHeaders.some(h => {
               const n = (h.name || '').toLowerCase();
@@ -341,7 +395,9 @@ async function expandOuo(shortlinkUrl, options = {}) {
       try {
         // 1. NEVER block: Cloudflare Turnstile, challenges & Captcha providers
         const isVerification = reqUrl.includes('challenges.cloudflare.com') ||
-          reqUrl.includes('cloudflare.com/cdn-cgi/challenge-platform') ||
+          reqUrl.includes('challenge-platform') ||
+          reqUrl.includes('cdn-cgi') ||
+          reqUrl.includes('adsco.re') ||
           reqUrl.includes('recaptcha') ||
           reqUrl.includes('google.com/recaptcha') ||
           reqUrl.includes('gstatic.com/recaptcha') ||
@@ -468,7 +524,7 @@ async function expandOuo(shortlinkUrl, options = {}) {
     }
 
     // Step 1: Navigate to initial shortlink
-    const initialUrl = `https://ouo.io/${token}`;
+    let initialUrl = shortlinkUrl.includes('ouo.press') ? `https://ouo.press/${token}` : `https://ouo.io/${token}`;
     log(`[Step 1] Navigating to ${initialUrl}...`);
     const organicReferer = getRandomOrganicReferrer(initialUrl);
     if (organicReferer) {
@@ -479,23 +535,12 @@ async function expandOuo(shortlinkUrl, options = {}) {
     // Detect and solve Cloudflare challenge before looking for #form-captcha
     log(`[Step 1] Page loaded ("${await page.title().catch(() => '')}"). Checking for Cloudflare challenge...`);
 
-    // Trigger Captcha.solve early via CDP (non-blocking) — this handles both
-    // Cloudflare interstitial challenges AND Turnstile captchas on the form page
-    const cdpCaptcha = await page.createCDPSession().catch(() => null);
-    if (cdpCaptcha) {
-      cdpCaptcha.send('Captcha.solve', { detectTimeout: 45000 }).then(res => {
-        log(`[Step 1] Captcha.solve response: ${JSON.stringify(res)}`);
-      }).catch(err => {
-        log(`[Step 1] Captcha.solve note: ${err.message}`);
-      });
-    }
+    let cfSolveTriggered = false;
 
     // Wait for #form-captcha to appear — with Cloudflare challenge handling
-    // If CF challenge is present, the page will auto-reload after solving,
-    // so we poll for the form instead of a hard waitForSelector
     let formFound = false;
     const formWaitStart = Date.now();
-    const formWaitMaxMs = 60000; // 60s total (CF challenge can take 15-30s)
+    const formWaitMaxMs = 45000; // 45s total (CF challenge can take 15-30s)
 
     while (Date.now() - formWaitStart < formWaitMaxMs) {
       const pageState = await page.evaluate(() => {
@@ -508,13 +553,32 @@ async function expandOuo(shortlinkUrl, options = {}) {
           document.title.toLowerCase().includes('just a moment') ||
           document.title.toLowerCase().includes('attention required')
         );
+        const isNotFound = !!(
+          document.title.toLowerCase().includes('link not found') ||
+          window.location.href.includes('/shorten')
+        );
         return {
           hasForm: !!form,
           isCfChallenge,
+          isNotFound,
           title: document.title,
           url: window.location.href
         };
-      }).catch(() => ({ hasForm: false, isCfChallenge: false, title: '', url: '' }));
+      }).catch(() => ({ hasForm: false, isCfChallenge: false, isNotFound: false, title: '', url: '' }));
+
+      if (pageState.isNotFound) {
+        log(`[Step 1] Page landed on error/not found: "${pageState.title}" (${pageState.url})`);
+        const altDomain = initialUrl.includes('ouo.io') ? 'ouo.press' : 'ouo.io';
+        const altUrl = `https://${altDomain}/${token}`;
+        if (!options._triedAltDomain) {
+          log(`[Step 1] Attempting fallback to mirror domain: ${altUrl}...`);
+          options._triedAltDomain = true;
+          initialUrl = altUrl;
+          await page.goto(altUrl, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+          continue;
+        }
+        throw new Error(`ouo shortlink not found or expired: ${shortlinkUrl} (title="${pageState.title}", url=${pageState.url})`);
+      }
 
       if (pageState.hasForm) {
         formFound = true;
@@ -524,18 +588,32 @@ async function expandOuo(shortlinkUrl, options = {}) {
 
       if (pageState.isCfChallenge) {
         log(`[Step 1] Cloudflare challenge detected ("${pageState.title}"), waiting for auto-solve...`);
+        if (!cfSolveTriggered) {
+          cfSolveTriggered = true;
+          cdpSession.send('Captcha.solve', { detectTimeout: 35000 }).then(res => {
+            log(`[Step 1] Cloudflare challenge Captcha.solve response: ${JSON.stringify(res)}`);
+          }).catch(err => {
+            log(`[Step 1] Cloudflare challenge Captcha.solve note: ${err.message}`);
+          });
+        }
       }
 
-      // Check if page navigated away from challenge to actual ouo.io page
-      if (pageState.url.includes('ouo.io') && !pageState.isCfChallenge && !pageState.hasForm) {
-        // Page loaded but form not found yet — wait a bit more for DOM render
-        log(`[Step 1] On ouo.io page but form not yet rendered, waiting...`);
+      // Check if page navigated away from challenge to actual ouo page
+      if (isOuoDomain(pageState.url) && !pageState.isCfChallenge && !pageState.hasForm) {
+        log(`[Step 1] On ouo page but form not yet rendered, waiting...`);
       }
 
       await new Promise(r => setTimeout(r, 1500));
     }
 
     if (!formFound) {
+      // Check if landed on error page
+      const curTitle = await page.title().catch(() => '');
+      const curUrl = page.url();
+      if (isOuoErrorUrl(curUrl, curTitle)) {
+        throw new Error(`ouo shortlink not found or expired: ${shortlinkUrl} (title="${curTitle}", url=${curUrl})`);
+      }
+
       // Last resort: try reloading the page in case CF challenge passed but DOM didn't update
       log(`[Step 1] Form not found after ${(formWaitMaxMs/1000)}s. Attempting page reload...`);
       await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
@@ -549,21 +627,115 @@ async function expandOuo(shortlinkUrl, options = {}) {
       }
     }
 
-    // Wait for Turnstile token to be populated inside the form
+    // Step 1 Turnstile Solving on the actual form page:
+    // Trigger Captcha.solve specifically on the form's Turnstile widget using primary cdpSession
+    let formCdpSolveFinished = false;
+    try {
+      cdpSession.send('Captcha.solve', { detectTimeout: 35000 }).then(res => {
+        formCdpSolveFinished = true;
+        log(`[Step 1] Form Turnstile Captcha.solve response: ${JSON.stringify(res)}`);
+      }).catch(err => {
+        log(`[Step 1] Form Turnstile Captcha.solve note: ${err.message}`);
+      });
+    } catch (_) {}
+
+    // Wait for Turnstile token or button ready inside the form with active fallback clicking
     let turnstileSolved = false;
-    for (let i = 0; i < 30; i++) {
-      const turnstileVal = await page.$eval('input[name="cf-turnstile-response"]', el => el.value).catch(() => '');
-      if (turnstileVal && turnstileVal.length > 5) {
+    const turnstileWaitStart = Date.now();
+    const turnstileTimeoutMs = 35000;
+
+    for (let i = 0; Date.now() - turnstileWaitStart < turnstileTimeoutMs; i++) {
+      const turnstileInfo = await page.evaluate(() => {
+        let inp = document.querySelector('input[name="cf-turnstile-response"], textarea[name="cf-turnstile-response"], [name*="turnstile"], [id*="_response"]');
+        let tokenVal = inp ? (inp.value || '') : '';
+        if (!tokenVal || tokenVal.length < 10) {
+          const allInputs = document.querySelectorAll('#form-captcha input, #form-captcha textarea, form input');
+          for (const el of allInputs) {
+            if ((el.name && el.name.includes('turnstile')) || (el.id && el.id.includes('response'))) {
+              if (el.value && el.value.length > 10) {
+                tokenVal = el.value;
+                inp = el;
+                break;
+              }
+            }
+          }
+        }
+        if ((!tokenVal || tokenVal.length < 10) && typeof window.turnstile !== 'undefined' && typeof window.turnstile.getResponse === 'function') {
+          try {
+            const apiToken = window.turnstile.getResponse();
+            if (apiToken && apiToken.length > 10) {
+              if (inp) inp.value = apiToken;
+              tokenVal = apiToken;
+            }
+          } catch (_) {}
+        }
+        const vt = document.getElementById('v-token');
+        const vTokenVal = vt ? (vt.value || '') : '';
+        const hasVToken = !vt || (vTokenVal.length > 10 && vTokenVal !== 'vm');
+        const widget = document.querySelector('.cf-turnstile, [data-sitekey]');
+        const isInvisible = !!(widget && widget.getAttribute('data-size') === 'invisible');
+        const btn = document.querySelector('#btn-main, #form-captcha button, button[type=submit]');
+        const btnEnabled = btn ? (!btn.disabled && !btn.classList.contains('disabled')) : false;
+        return {
+          hasWidget: !!widget,
+          isInvisible,
+          hasToken: tokenVal.length > 10,
+          tokenLen: tokenVal.length,
+          tokenPreview: tokenVal.substring(0, 15),
+          hasVToken,
+          vTokenLen: vTokenVal.length,
+          hasBtn: !!btn,
+          btnEnabled
+        };
+      }).catch(() => ({ hasWidget: false, isInvisible: false, hasToken: false, tokenLen: 0, tokenPreview: '', hasVToken: true, vTokenLen: 0, hasBtn: false, btnEnabled: false }));
+
+      if (turnstileInfo.hasToken) {
         turnstileSolved = true;
-        log(`[Step 1] Turnstile solved successfully! (${turnstileVal.substring(0, 15)}...)`);
+        log(`[Step 1] Turnstile token generated! (${turnstileInfo.tokenPreview}..., len=${turnstileInfo.tokenLen})`);
         break;
       }
+
+      // If page has no Turnstile widget and button is enabled
+      if (!turnstileInfo.hasWidget && turnstileInfo.btnEnabled && i >= 2) {
+        turnstileSolved = true;
+        log(`[Step 1] Form is ready without Turnstile widget (${i}s)`);
+        break;
+      }
+
+      // After 4s, if visible widget is present but token still empty, click Turnstile checkbox
+      if (turnstileInfo.hasWidget && !turnstileInfo.isInvisible && i >= 4 && (i % 3 === 0)) {
+        try {
+          const turnstileBox = await page.evaluate(() => {
+            const el = document.querySelector('.cf-turnstile, [data-sitekey], iframe[src*="cloudflare"], iframe[src*="turnstile"]');
+            if (el) {
+              const rect = el.getBoundingClientRect();
+              if (rect.width > 0 && rect.height > 0) {
+                return { x: rect.x + Math.min(35, rect.width * 0.15), y: rect.y + rect.height / 2 };
+              }
+            }
+            return null;
+          }).catch(() => null);
+
+          if (turnstileBox) {
+            log(`[Step 1] Clicking Turnstile checkbox at (${turnstileBox.x.toFixed(0)}, ${turnstileBox.y.toFixed(0)})...`);
+            await page.mouse.click(turnstileBox.x, turnstileBox.y).catch(() => {});
+          }
+        } catch (_) {}
+      }
+
+      if (i % 3 === 0) {
+        log(`[Step 1] Waiting for Turnstile... (widget=${turnstileInfo.hasWidget}, invisible=${turnstileInfo.isInvisible}, btnEnabled=${turnstileInfo.btnEnabled}, tokenLen=${turnstileInfo.tokenLen}, ${i}s)`);
+      }
+
       await new Promise(r => setTimeout(r, 1000));
     }
 
     if (!turnstileSolved) {
-      log(`[Step 1] Warning: Turnstile token was not detected in DOM, attempting submit anyway...`);
+      throw new Error(`Turnstile solver failed on ouo.io Step 1 (token not generated after ${(turnstileTimeoutMs / 1000).toFixed(0)}s)`);
     }
+
+    // Settle token with Cloudflare edge before form submission
+    await new Promise(r => setTimeout(r, 1200));
 
     // Submit Step 1 form ("I'M A HUMAN")
     log(`[Step 1] Submitting "I'M A HUMAN" form to advance to Step 2...`);
@@ -572,12 +744,17 @@ async function expandOuo(shortlinkUrl, options = {}) {
     });
 
     await page.evaluate(() => {
-      const form = document.querySelector('#form-captcha');
+      const btn = document.querySelector('#btn-main, button[type=submit], input[type=submit]');
+      if (btn) {
+        btn.classList.remove('disabled');
+        btn.removeAttribute('disabled');
+      }
+      const form = document.querySelector('#form-captcha') || document.querySelector('form');
       if (form) {
-        form.submit();
-      } else {
-        const btn = document.querySelector('#btn-main, button[type=submit], input[type=submit]');
-        if (btn) btn.click();
+        // Direct prototype submit bypasses hijacked ad click listeners
+        HTMLFormElement.prototype.submit.call(form);
+      } else if (btn) {
+        btn.click();
       }
     });
 
@@ -587,63 +764,90 @@ async function expandOuo(shortlinkUrl, options = {}) {
     log(`[Step 2] Arrived at: ${page.url()}`);
     log(`[Step 2] Waiting for countdown and "GET LINK" button...`);
 
-    // Attach fresh CDP session to Step 2 page target for Captcha.solve
-    let step2Cdp = null;
+    // Check if Step 2 immediately redirected to error page or homepage
+    const step2CurrentUrl = page.url();
+    const step2CurrentTitle = await page.title().catch(() => '');
+    if (isOuoErrorUrl(step2CurrentUrl, step2CurrentTitle) || isOuoHomepage(step2CurrentUrl, step2CurrentTitle)) {
+      throw new Error(`ouo server rejected Step 1 submission and redirected to homepage or error page (${step2CurrentUrl})`);
+    }
+
+    // Trigger Captcha.solve on primary cdpSession if Cloudflare challenge is triggered on Step 2
     try {
-      step2Cdp = await page.target().createCDPSession();
-      step2Cdp.send('Captcha.solve', { detectTimeout: 45000 }).then(res => {
+      cdpSession.send('Captcha.solve', { detectTimeout: 45000 }).then(res => {
         log(`[Step 2] Captcha.solve response: ${JSON.stringify(res)}`);
       }).catch(err => {
         log(`[Step 2] Captcha.solve note: ${err.message}`);
       });
     } catch (e) {
-      log(`[Step 2] Note: could not attach fresh CDP session: ${e.message}`);
+      log(`[Step 2] Note: ${e.message}`);
     }
 
     let getLinkReady = false;
     for (let i = 0; i < 35; i++) {
-      // Check if still on Cloudflare challenge
-      const isCf = await page.evaluate(() =>
-        !!(document.querySelector('#challenge-running') ||
-           document.querySelector('#challenge-stage') ||
-           document.title.toLowerCase().includes('just a moment'))
-      ).catch(() => false);
+      const pageStatus = await page.evaluate(() => {
+        const isCf = !!(
+          document.querySelector('#challenge-running') ||
+          document.querySelector('#challenge-stage') ||
+          document.querySelector('.challenge-platform') ||
+          document.querySelector('#cf-challenge-running') ||
+          document.querySelector('iframe[src*="cloudflare"]') ||
+          document.querySelector('iframe[src*="challenge"]') ||
+          window.location.href.includes('__cf_chl_') ||
+          document.title.toLowerCase().includes('moment') ||
+          document.title.toLowerCase().includes('attention required') ||
+          document.title.toLowerCase().includes('cloudflare')
+        );
+        const isErr = !!(
+          document.title.toLowerCase().includes('link not found') ||
+          window.location.href.includes('/shorten')
+        );
+        const btn = document.querySelector('#btn-main, #form-go button, #form-captcha button, button[type=submit], #form-go input[type=submit]');
+        const timerEl = document.getElementById('timer');
+        const timerText = timerEl ? (timerEl.innerText || timerEl.textContent || '').trim() : '';
+        const btnText = btn ? (btn.innerText || btn.textContent || btn.value || '').trim() : '';
+        const isHomepage = !!(
+          btnText.toUpperCase() === 'SHORTEN' ||
+          (window.location.pathname === '/' && !timerEl)
+        );
+        const btnDisabled = btn ? (btn.disabled || btn.classList.contains('disabled')) : true;
+        const isOuoStep2Btn = !!(btn && (btn.id === 'btn-main' || (btn.closest && btn.closest('#form-go'))));
+        return { isCf, isErr, isHomepage, btnText, btnDisabled, timerText, hasBtn: !!btn, isOuoStep2Btn };
+      }).catch(() => ({ isCf: false, isErr: false, isHomepage: false, btnText: '', btnDisabled: true, timerText: '', hasBtn: false, isOuoStep2Btn: false }));
 
-      if (isCf) {
-        log(`[Step 2] Cloudflare challenge still active, waiting...`);
+      if (pageStatus.isCf) {
+        log(`[Step 2] Cloudflare challenge active on /go/ page, waiting... (${i}s)`);
         await new Promise(r => setTimeout(r, 1500));
         continue;
       }
 
-      // Check button text, disabled status, and x-token value
-      const status = await page.evaluate(() => {
-        const btn = document.querySelector('#btn-main, #form-go button, #form-captcha button, button[type=submit]');
-        const xToken = document.querySelector('#x-token, input[name="x-token"]');
-        const btnText = btn ? (btn.innerText || btn.value || '') : '';
-        const btnDisabled = btn ? (btn.disabled || btn.classList.contains('disabled')) : true;
-        const hasXToken = !!(xToken && xToken.value && xToken.value.length > 5);
-        return { btnText, btnDisabled, hasXToken };
-      }).catch(() => ({ btnText: '', btnDisabled: true, hasXToken: false }));
+      if (pageStatus.isErr || pageStatus.isHomepage) {
+        throw new Error(`ouo Step 2 redirected to homepage or error page: ${page.url()}`);
+      }
 
-      if (status.btnText.toUpperCase().includes('GET LINK') && !status.btnDisabled) {
-        if (status.hasXToken) {
-          getLinkReady = true;
-          log(`[Step 2] "GET LINK" button is ready and x-token is populated! (Text: "${status.btnText}")`);
-          break;
-        } else if (i >= 4) {
-          // ouo.io Step 2 timer is 3 seconds; if button is active and timer ended, proceed without waiting for dummy x-token
-          getLinkReady = true;
-          log(`[Step 2] "GET LINK" button is ready (countdown finished after ${i}s)`);
-          break;
-        } else {
-          log(`[Step 2] "GET LINK" button active, waiting for countdown... (${i}s)`);
-        }
+      // Check if button is ready: countdown reached 0, or button is not disabled with GET/LINK, or Step 2 form button ready
+      const isGetLinkText = pageStatus.btnText.toUpperCase().includes('GET') || pageStatus.btnText.toUpperCase().includes('LINK');
+      if (pageStatus.hasBtn && (pageStatus.timerText === '0' || (!pageStatus.btnDisabled && isGetLinkText) || (pageStatus.isOuoStep2Btn && i >= 4 && !pageStatus.btnDisabled))) {
+        getLinkReady = true;
+        log(`[Step 2] "GET LINK" button is ready! (Text: "${pageStatus.btnText}", timer: "${pageStatus.timerText}")`);
+        break;
+      }
+
+      // If countdown timer reached 0 or button still has disabled class after 3s, remove it
+      if ((pageStatus.timerText === '0' || pageStatus.timerText === '') && i >= 3) {
+        await page.evaluate(() => {
+          const btn = document.querySelector('#btn-main');
+          if (btn) btn.classList.remove('disabled');
+        }).catch(() => {});
+      }
+
+      if (i % 3 === 0) {
+        log(`[Step 2] Waiting for countdown... (text="${pageStatus.btnText}", timer="${pageStatus.timerText}", btnDisabled=${pageStatus.btnDisabled}, ${i}s)`);
       }
       await new Promise(r => setTimeout(r, 1000));
     }
 
     if (!getLinkReady) {
-      log(`[Step 2] Countdown wait completed, proceeding to trigger GET LINK...`);
+      throw new Error(`ouo.io Step 2 "GET LINK" button was not ready after countdown timeout`);
     }
 
     // Step 3: Trigger GET LINK to reach destination URL
@@ -659,7 +863,7 @@ async function expandOuo(shortlinkUrl, options = {}) {
         if (frame === page.mainFrame()) {
           if (isServerRedirectConfirmed) return;
           const u = frame.url();
-          if (isValidExternalUrl(u)) {
+          if (isValidExternalUrl(u) && !isOuoErrorUrl(u)) {
             capturedDestUrl = u;
             log(`[Step 3] Captured destination URL via frame navigation: ${u}`);
           }
@@ -681,14 +885,19 @@ async function expandOuo(shortlinkUrl, options = {}) {
           if ((reqUrl.includes('ouo.io') || reqUrl.includes('ouo.press')) &&
               (reqUrl.includes('xreallcy') || reqUrl.includes('/go/'))) {
             const trimmedLoc = locationHeader.trim();
-            if (isValidExternalUrl(trimmedLoc)) {
+            if (isOuoErrorUrl(trimmedLoc)) {
+              log(`[Step 3] ouo server redirect returned error page: ${trimmedLoc}`);
+            } else if (isValidExternalUrl(trimmedLoc)) {
               capturedDestUrl = trimmedLoc;
               isServerRedirectConfirmed = true;
               log(`[Step 3] Captured genuine destination URL via ouo server redirect (HTTP ${status}): ${trimmedLoc}`);
             } else if (isOuoDomain(trimmedLoc)) {
-              nestedOuoUrl = trimmedLoc;
-              isServerRedirectConfirmed = true;
-              log(`[Step 3] Captured nested ouo destination via server redirect (HTTP ${status}): ${trimmedLoc}`);
+              const nestedToken = extractToken(trimmedLoc);
+              if (nestedToken && nestedToken !== token) {
+                nestedOuoUrl = trimmedLoc;
+                isServerRedirectConfirmed = true;
+                log(`[Step 3] Captured nested ouo destination via server redirect (HTTP ${status}): ${trimmedLoc}`);
+              }
             }
           }
         }
@@ -698,7 +907,7 @@ async function expandOuo(shortlinkUrl, options = {}) {
           const u = response.url();
           const req = response.request();
           const isNav = req && (typeof req.isNavigationRequest === 'function' ? req.isNavigationRequest() : false);
-          if (isNav && isValidExternalUrl(u)) {
+          if (isNav && isValidExternalUrl(u) && !isOuoErrorUrl(u)) {
             if (!capturedDestUrl) {
               capturedDestUrl = u;
               log(`[Step 3] Captured destination URL via main frame response (HTTP 200): ${u}`);
@@ -720,7 +929,11 @@ async function expandOuo(shortlinkUrl, options = {}) {
         HTMLFormElement.prototype.submit.call(form);
       } else {
         const btn = document.querySelector('#btn-main, button[type=submit], input[type=submit]');
-        if (btn) btn.click();
+        if (btn) {
+          btn.classList.remove('disabled');
+          btn.removeAttribute('disabled');
+          btn.click();
+        }
       }
     });
 
@@ -736,7 +949,7 @@ async function expandOuo(shortlinkUrl, options = {}) {
         break;
       }
       destinationUrl = page.url();
-      if (isValidExternalUrl(destinationUrl)) {
+      if (isValidExternalUrl(destinationUrl) && !isOuoErrorUrl(destinationUrl)) {
         log(`[Step 3] Destination URL confirmed via page.url(): ${destinationUrl}`);
         break;
       }
@@ -754,8 +967,13 @@ async function expandOuo(shortlinkUrl, options = {}) {
             const m = meta.content.match(/url=['"]?([^'"]+)['"]?/i);
             if (m) return m[1];
           }
-          const a = document.querySelector('a[href^="http"]');
-          if (a && !a.href.includes('ouo.io') && !a.href.includes('ouo.press')) return a.href;
+          const links = Array.from(document.querySelectorAll('a[href^="http"]'));
+          for (const a of links) {
+            const h = (a.href || '').toLowerCase();
+            if (!h.includes('ouo.io') && !h.includes('ouo.press') && !h.includes('cloudflare') && !h.includes('google') && !h.includes('privacy') && !h.includes('terms')) {
+              return a.href;
+            }
+          }
           return null;
         });
         if (bodyRedirect && isValidExternalUrl(bodyRedirect)) {
@@ -799,8 +1017,26 @@ async function expandOuo(shortlinkUrl, options = {}) {
       }
     }
 
+    // Check for error page or homepage
+    const finalPageTitle = await page.title().catch(() => '');
+    if (isOuoErrorUrl(destinationUrl, finalPageTitle) || isOuoHomepage(destinationUrl, finalPageTitle)) {
+      throw new Error(`ouo server rejected submission and redirected to homepage or error page (${destinationUrl}, title="${finalPageTitle}")`);
+    }
+
     // Check for nested ouo link (e.g. ouo.io/HY9WcB -> ouo.io/brscUuf -> https://t.me/...)
-    const candidateNestedOuo = nestedOuoUrl || (isOuoDomain(destinationUrl) && extractToken(destinationUrl) !== token ? destinationUrl : null);
+    let candidateNestedOuo = null;
+    if (nestedOuoUrl) {
+      const nestedToken = extractToken(nestedOuoUrl);
+      if (nestedToken && nestedToken !== token && !isOuoErrorUrl(nestedOuoUrl) && !isOuoHomepage(nestedOuoUrl)) {
+        candidateNestedOuo = nestedOuoUrl;
+      }
+    } else if (isOuoDomain(destinationUrl) && !isOuoErrorUrl(destinationUrl, finalPageTitle) && !isOuoHomepage(destinationUrl, finalPageTitle)) {
+      const nestedToken = extractToken(destinationUrl);
+      if (nestedToken && nestedToken !== token) {
+        candidateNestedOuo = destinationUrl;
+      }
+    }
+
     if (!isValidExternalUrl(destinationUrl) && candidateNestedOuo && (options._depth || 0) < 2) {
       log(`[Step 3] Shortlink is nested (${shortlinkUrl} -> ${candidateNestedOuo}). Resolving nested link...`);
       try {

@@ -234,7 +234,10 @@ class ProviderManager extends EventEmitter {
    * Helper to construct a RainProxy configuration object with sticky session
    */
   getRainProxyConfig(targetCountry = 'US') {
-    const proxyUrlStr = process.env.RAINPROXY_URL || process.env.DROPLINK_PROXY || 'socks5h://uppbgtmc1ku-country-US:b6nemj67z5tj@resi-bridge-us.rainproxy.io:2222';
+    const proxyUrlStr = process.env.RAINPROXY_URL || process.env.DROPLINK_PROXY || '';
+    if (!proxyUrlStr) {
+      return null;
+    }
     try {
       const parsed = new URL(proxyUrlStr);
       const sessionId = `s${Date.now().toString(36)}${Math.random().toString(36).substring(2, 6)}`;

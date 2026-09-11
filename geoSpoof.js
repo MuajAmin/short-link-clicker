@@ -143,23 +143,6 @@ async function applyBrowserGeoSpoof(page, cdpSession, countryCode) {
             get: makeNative(function languages() { return Object.freeze([...geoConfig.languages]); }, 'get languages'),
             configurable: true
           });
-
-          // Ensure Intl.DateTimeFormat reports the spoofed timezone if not set by CDP
-          const origDateTimeFormat = Intl.DateTimeFormat;
-          const fakeDateTimeFormat = makeNative(function DateTimeFormat(locales, options) {
-            const opts = Object.assign({}, options);
-            if (!opts.timeZone) {
-              opts.timeZone = geoConfig.timezone;
-            }
-            return new origDateTimeFormat(locales || geoConfig.locale, opts);
-          }, 'DateTimeFormat');
-
-          fakeDateTimeFormat.prototype = origDateTimeFormat.prototype;
-          fakeDateTimeFormat.supportedLocalesOf = makeNative(function supportedLocalesOf() {
-            return origDateTimeFormat.supportedLocalesOf.apply(origDateTimeFormat, arguments);
-          }, 'supportedLocalesOf');
-
-          Intl.DateTimeFormat = fakeDateTimeFormat;
         } catch (_) {}
       }, geo);
     } catch (_) {}

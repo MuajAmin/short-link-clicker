@@ -63,7 +63,7 @@ function getAccounts() {
   }
 
   // Auto-discover Account 2, 3, 4, 5, 6... (suffixed with _N)
-  const disabledAccountIds = (process.env.DISABLED_ACCOUNT_IDS || '2')
+  const disabledAccountIds = (process.env.DISABLED_ACCOUNT_IDS || '')
     .split(',')
     .map(s => parseInt(s.trim(), 10))
     .filter(n => !isNaN(n));
@@ -97,13 +97,20 @@ function getAccounts() {
  * Returns the next available account ID (finds first gap or max+1)
  */
 function getNextAccountId() {
-  const accounts = getAccounts();
-  if (accounts.length === 0) return 1;
-  const usedIds = new Set(accounts.map(a => a.id));
+  const usedIds = new Set();
+  if (process.env.BRD_BROWSER_USERNAME && process.env.BRD_BROWSER_PASSWORD) {
+    usedIds.add(1);
+  }
+  for (let n = 2; n <= 99; n++) {
+    if (process.env[`BRD_BROWSER_USERNAME_${n}`] && process.env[`BRD_BROWSER_PASSWORD_${n}`]) {
+      usedIds.add(n);
+    }
+  }
+  if (usedIds.size === 0) return 1;
   for (let i = 1; i <= 99; i++) {
     if (!usedIds.has(i)) return i;
   }
-  return accounts.length + 1;
+  return usedIds.size + 1;
 }
 
 // ──────────────────────────────────────
@@ -172,6 +179,20 @@ function addAccount(data) {
   const id = getNextAccountId();
   const suffix = id === 1 ? '' : `_${id}`;
 
+  // If this ID was previously marked disabled in DISABLED_ACCOUNT_IDS, un-disable it
+  const currentDisabled = (process.env.DISABLED_ACCOUNT_IDS || '')
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+  if (currentDisabled.includes(String(id))) {
+    const updated = currentDisabled.filter(s => s !== String(id)).join(',');
+    if (updated) {
+      setEnvVar('DISABLED_ACCOUNT_IDS', updated);
+    } else {
+      removeEnvVar('DISABLED_ACCOUNT_IDS');
+    }
+  }
+
   // Set SBR credentials (required)
   setEnvVar(`BRD_BROWSER_USERNAME${suffix}`, data.sbrUser);
   setEnvVar(`BRD_BROWSER_PASSWORD${suffix}`, data.sbrPass);
@@ -235,6 +256,20 @@ function removeAccount(accountId) {
 
   // Clear health data for this account
   accountHealth.delete(id);
+
+  // If this ID was in DISABLED_ACCOUNT_IDS, remove it
+  const currentDisabled = (process.env.DISABLED_ACCOUNT_IDS || '')
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+  if (currentDisabled.includes(String(id))) {
+    const updated = currentDisabled.filter(s => s !== String(id)).join(',');
+    if (updated) {
+      setEnvVar('DISABLED_ACCOUNT_IDS', updated);
+    } else {
+      removeEnvVar('DISABLED_ACCOUNT_IDS');
+    }
+  }
 
   console.log(`[bdPool] 🗑️ Account #${id} (${target.name}) removed successfully.`);
   return { success: true, message: `Account #${id} (${target.name}) removed successfully!` };

@@ -10,3 +10,5 @@ proxies.txt
 secret.txt
 *_cache.json
 shrinkme_cache.json
+test/.env*
+!test/.env.test.example

@@ -29,7 +29,7 @@
     "id": "gplinks",
     "name": "GPLinks",
     "enabled": true,
-    "engine": "scraping_browser",
+    "engine": "bright_isp",
     "domains": [
       "gplinks.co",
       "gplinks.com",
@@ -49,7 +49,7 @@
   "cpmlink": {
     "id": "cpmlink",
     "name": "CPMLink",
-    "enabled": true,
+    "enabled": false,
     "engine": "scraping_browser",
     "domains": [
       "cpmlink.co",

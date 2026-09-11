@@ -816,6 +816,7 @@ async function runSlot(slotId) {
           expandOutput = await attemptExpand(targetCountry);
         } else {
           const isRetryable = firstErr.message && (
+            firstErr.message.toLowerCase().includes('ouo') ||
             firstErr.message.includes('IP address changed') ||
             firstErr.message.includes('Timed out waiting for destination link') ||
             firstErr.message.includes('timed out') ||
@@ -827,6 +828,11 @@ async function runSlot(slotId) {
             firstErr.message.includes('Browser failed to connect') ||
             firstErr.message.includes('Failed to resolve valid external destination URL from ouo') ||
             firstErr.message.includes('got "https://ouo.io/') ||
+            firstErr.message.includes('got "https://ouo.press/') ||
+            firstErr.message.includes('ouo.io #form-captcha not found') ||
+            firstErr.message.includes('ouo shortlink not found') ||
+            firstErr.message.includes('ouo server rejected') ||
+            firstErr.message.includes('GET LINK') ||
             firstErr.message.includes('rejected earning credit') ||
             firstErr.message.includes('without Earn') ||
             firstErr.message.includes('because proxy') ||
@@ -860,11 +866,17 @@ async function runSlot(slotId) {
           );
           if (isRetryable && isRunning && !isPaused) {
             // If Turnstile, ouo, proxy flagged, or connection failed on this account/IP, avoid retrying with the same account
-            if (firstErr.message.includes('Turnstile solver failed') ||
+            if (firstErr.message.toLowerCase().includes('ouo') ||
+                firstErr.message.includes('Turnstile solver failed') ||
                 firstErr.message.includes('resolve_fail') ||
                 firstErr.message.includes('ERR_BLOCKED_BY_CLIENT') ||
                 firstErr.message.includes('Failed to resolve valid external destination URL from ouo') ||
                 firstErr.message.includes('got "https://ouo.io/') ||
+                firstErr.message.includes('got "https://ouo.press/') ||
+                firstErr.message.includes('ouo.io #form-captcha not found') ||
+                firstErr.message.includes('ouo shortlink not found') ||
+                firstErr.message.includes('ouo server rejected') ||
+                firstErr.message.includes('GET LINK') ||
                 firstErr.message.includes('rejected earning credit') ||
                 firstErr.message.includes('without Earn') ||
                 firstErr.message.includes('because proxy') ||

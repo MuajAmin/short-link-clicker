@@ -626,34 +626,33 @@ async function _expandShrinkmeOnce(shortlinkUrl, options = {}, attempt = 1) {
   }
   log(`🌍 Proxy Info: IP=${ipInfo.ip}, Country=${ipInfo.countryCode}, Source=${proxyConfig ? proxyConfig.source : 'Direct'}`);
 
-  if (options.context) {
-    options.context.proxyDetails = {
-      ip: ipInfo.ip,
-      country: ipInfo.country,
-      countryCode: ipInfo.countryCode,
-      city: ipInfo.city || '',
-      source: proxyConfig ? proxyConfig.source : 'Direct',
-      sessionId: proxyConfig ? proxyConfig.sessionId : '',
-      accountId: proxyConfig ? proxyConfig.accountId : null,
-      accountName: proxyConfig ? proxyConfig.accountName : null,
-      latencyMs: ipInfo.latencyMs || 0,
-      mode: 'proxy',
-      engine: 'Proxy',
-      device: currentSessionUa.deviceLabel || 'Android (Mobile)',
-      deviceType: 'Android'
-    };
-  }
-
   // Initialize Session Stealth Context (UA, Geo & TLS Fingerprint)
   currentSessionUa = options.uaConfig || getRandomAndroidUA();
-  if (proxyDetails) {
-    proxyDetails.device = currentSessionUa.deviceLabel || 'Android (Mobile)';
-    proxyDetails.deviceType = 'Android';
-  }
-  log(`📱 Emulating Device: ${currentSessionUa.deviceLabel || 'Android Mobile'} (${currentSessionUa.deviceModel || 'Android'}) [UA: Chrome/${currentSessionUa.majorVersion}]`);
   currentSessionCountry = options.country || 'us';
   currentSessionTls = options.tlsProfile || getRandomTlsProfile();
+  log(`📱 Emulating Device: ${currentSessionUa.deviceLabel || 'Android Mobile'} (${currentSessionUa.deviceModel || 'Android'}) [UA: Chrome/${currentSessionUa.majorVersion}]`);
   log(`🔒 TLS Fingerprint: Profile="${currentSessionTls.name}", Curves="${currentSessionTls.ecdhCurve}"`);
+
+  const proxyDetails = {
+    ip: ipInfo.ip,
+    country: ipInfo.country,
+    countryCode: ipInfo.countryCode,
+    city: ipInfo.city || '',
+    source: proxyConfig ? proxyConfig.source : 'Direct',
+    sessionId: proxyConfig ? proxyConfig.sessionId : '',
+    accountId: proxyConfig ? proxyConfig.accountId : null,
+    accountName: proxyConfig ? proxyConfig.accountName : null,
+    latencyMs: ipInfo.latencyMs || 0,
+    mode: 'proxy',
+    engine: 'Proxy',
+    device: currentSessionUa.deviceLabel || 'Android (Mobile)',
+    deviceType: 'Android',
+    bandwidthKB: 0
+  };
+
+  if (options.context) {
+    options.context.proxyDetails = proxyDetails;
+  }
 
   // Initialize Referrer Session (Organic entry on first hop, carries forward across hops)
   const referrerSession = new ReferrerSession(shortlinkUrl);
@@ -811,22 +810,7 @@ async function _expandShrinkmeOnce(shortlinkUrl, options = {}, attempt = 1) {
 
     log(`🎉 SUCCESS! Resolved in ${(durationMs / 1000).toFixed(1)}s: ${destinationUrl} (Bandwidth: ${bandwidthKB} KB)`);
 
-    const baseProxyDetails = options.context?.proxyDetails || {};
-    const proxyDetails = {
-      ...baseProxyDetails,
-      ip: ipInfo.ip,
-      country: ipInfo.country,
-      countryCode: ipInfo.countryCode,
-      city: ipInfo.city || '',
-      source: proxyConfig ? proxyConfig.source : (baseProxyDetails.source || 'Direct'),
-      sessionId: proxyConfig ? proxyConfig.sessionId : (baseProxyDetails.sessionId || ''),
-      latencyMs: ipInfo.latencyMs || 0,
-      bandwidthKB: parseFloat(bandwidthKB)
-    };
-
-    if (options.context) {
-      options.context.proxyDetails = proxyDetails;
-    }
+    proxyDetails.bandwidthKB = parseFloat(bandwidthKB);
 
     if (options.fullResult) {
       return {
