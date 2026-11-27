@@ -27,6 +27,13 @@ const ENGINES = {
     shortLabel: 'RainProxy US',
     description: 'Dedicated SOCKS5 US residential proxy with sticky session'
   },
+  rainproxy_worldwide: {
+    id: 'rainproxy_worldwide',
+    name: 'RainProxy Worldwide (High Quality)',
+    icon: '🌍',
+    shortLabel: 'Rain Worldwide',
+    description: 'Dedicated SOCKS5 Worldwide high quality residential proxy with sticky session'
+  },
   bright_isp: {
     id: 'bright_isp',
     name: 'Bright Data ISP Proxy',
@@ -92,6 +99,13 @@ const DEFAULT_PROVIDERS = {
     enabled: true,
     engine: 'scraping_browser',
     domains: ['cpmlink.co', 'cpmlink.pro', 'cpmlink.net', 'cpm.link']
+  },
+  shrtfly: {
+    id: 'shrtfly',
+    name: 'ShrtFly',
+    enabled: true,
+    engine: 'scraping_browser',
+    domains: ['shrtslug.biz', 'shrtfly.com', 'shrtfly.net']
   }
 };
 
@@ -141,6 +155,7 @@ class ProviderManager extends EventEmitter {
     if (lower.includes('gplinks.') || lower.includes('gplink.')) return 'gplinks';
     if (lower.includes('ouo.io') || lower.includes('ouo.press')) return 'ouo';
     if (lower.includes('cpmlink.') || lower.includes('cpm.link')) return 'cpmlink';
+    if (lower.includes('shrtslug.') || lower.includes('shrtfly.')) return 'shrtfly';
     return 'unknown';
   }
 
@@ -232,19 +247,51 @@ class ProviderManager extends EventEmitter {
 
   /**
    * Helper to construct a RainProxy configuration object with sticky session
+   * @param {string} [targetCountry] - Target country code (e.g. 'US', 'DE', 'GB') or null/'ANY' for random worldwide
+   * @param {string} [proxyType] - 'rainproxy_worldwide' or 'rainproxy'
    */
-  getRainProxyConfig(targetCountry = 'US') {
-    const proxyUrlStr = process.env.RAINPROXY_URL || process.env.DROPLINK_PROXY || '';
+  getRainProxyConfig(targetCountry = null, proxyType = null) {
+    const isWorldwide = proxyType === 'rainproxy_worldwide' ||
+      (proxyType !== 'rainproxy' && targetCountry && targetCountry !== 'US' && targetCountry !== 'ANY');
+
+    let proxyUrlStr = '';
+    if (isWorldwide || proxyType === 'rainproxy_worldwide') {
+      proxyUrlStr = process.env.RAINPROXY_WORLDWIDE_URL ||
+        'socks5h://uppbgtmc1ku-quality-high:b6nemj67z5tj@resi-bridge-us.rainproxy.io:3333';
+    } else {
+      proxyUrlStr = process.env.RAINPROXY_US_URL || process.env.RAINPROXY_URL || process.env.DROPLINK_PROXY ||
+        'socks5h://uppbgtmc1ku-country-US:b6nemj67z5tj@resi-bridge-us.rainproxy.io:2222';
+    }
+
     if (!proxyUrlStr) {
       return null;
     }
+
     try {
       const parsed = new URL(proxyUrlStr);
       const sessionId = `s${Date.now().toString(36)}${Math.random().toString(36).substring(2, 6)}`;
       let username = decodeURIComponent(parsed.username || '');
-      if (username && !username.includes('-session-')) {
-        username = `${username}-session-${sessionId}-ttl-5m`;
+      const isWw = isWorldwide || parsed.port === '3333' || username.includes('quality-high') || proxyType === 'rainproxy_worldwide';
+
+      if (isWw) {
+        // RainProxy Worldwide format: uppbgtmc1ku-quality-high[-country-XX][-session-XXXX]
+        if (targetCountry && targetCountry !== 'ANY' && !username.includes('-country-')) {
+          username = `${username}-country-${targetCountry.toUpperCase()}`;
+        }
+        if (username && !username.includes('-session-')) {
+          username = `${username}-session-${sessionId}`;
+        }
+      } else {
+        // RainProxy US format: uppbgtmc1ku-country-US-session-XXXX-ttl-5m
+        if (username && !username.includes('-session-')) {
+          username = `${username}-session-${sessionId}-ttl-5m`;
+        }
       }
+
+      const effectiveCountry = (isWw && targetCountry && targetCountry !== 'ANY')
+        ? targetCountry.toUpperCase()
+        : (isWw ? 'WORLDWIDE' : 'US');
+
       return {
         proxy: {
           host: parsed.hostname,
@@ -253,9 +300,10 @@ class ProviderManager extends EventEmitter {
           password: decodeURIComponent(parsed.password || ''),
           protocol: parsed.protocol.replace(':', '')
         },
-        source: 'RainProxy Residential (US)',
-        country: 'US',
-        sessionId: sessionId
+        source: isWw ? 'RainProxy Worldwide' : 'RainProxy Residential (US)',
+        country: effectiveCountry,
+        sessionId: sessionId,
+        engineKey: isWw ? 'rainproxy_worldwide' : 'rainproxy'
       };
     } catch (err) {
       console.error('[ProviderManager] Invalid RainProxy URL:', err.message);

@@ -924,12 +924,10 @@ function validateProxy(proxy, timeoutMs = 5000) {
               ip.startsWith('80.255.') || ip.startsWith('176.117.') || ip.startsWith('66.17.') ||
               ip.startsWith('185.246.') || ip.startsWith('185.97.') || ip.startsWith('80.243.') ||
               ip.startsWith('85.28.') || ip.startsWith('95.214.');
-            const FLAGGED_ORGS_REGEX = /ws telecom|liberty global|bite lietuva|uab bite|e-light|m247|leaseweb|ovh|scaleway|worldstream|serverius|fastly|akamai|telecom inc|digitalocean|linode|hetzner|vultr|choopa|datacamp|contabo|hostinger|upcloud|cogent|colocrossing|fdcservers|quadranet|frantech|psychz|hivelocity|ip-projects|claranet|iomart|telehouse/i;
+            const FLAGGED_ORGS_REGEX = /liberty global|bite lietuva|uab bite|e-light|m247|leaseweb|ovh|scaleway|worldstream|serverius|fastly|akamai|digitalocean|linode|hetzner|vultr|choopa|datacamp|contabo|hostinger|upcloud|cogent|colocrossing|fdcservers|quadranet|frantech|psychz|hivelocity|ip-projects|claranet|iomart|telehouse/i;
             const FLAGGED_ASNS = new Set([
               6830,    // Liberty Global Europe Holding B.V. (flagged by AdLinkFly in ES/DE)
               199527,  // UAB Bite Lietuva
-              209372,  // WS Telecom Inc
-              213541,  // WS Telecom Inc
               9009,    // M247 Europe SRL
               16276,   // OVH SAS
               14061,   // DigitalOcean

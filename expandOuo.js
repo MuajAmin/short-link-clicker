@@ -16,6 +16,8 @@
 const fs = require('fs');
 const path = require('path');
 const puppeteer = require('rebrowser-puppeteer-core');
+const { connect } = require('puppeteer-real-browser');
+const providerManager = require('./providerManager');
 
 const PROXIES_FILE = path.join(__dirname, 'proxies.txt');
 
@@ -211,6 +213,44 @@ function getScrapingBrowserConfig(targetCountry = null, slotId = null, excludeAc
 }
 
 /**
+ * Locate Chrome / Chromium executable (prefer non-snap Google Chrome)
+ */
+function getChromePath() {
+  const candidates = [
+    '/usr/bin/google-chrome-stable',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser'
+  ];
+  for (const bin of candidates) {
+    if (fs.existsSync(bin)) return bin;
+  }
+  return undefined;
+}
+
+/**
+ * Load proxy from Bright Data pool first, then fall back to proxies.txt
+ */
+function getProxy(targetCountry = null, slotId = null, excludeAccountIds = []) {
+  const poolProxy = bdPool.getProxyConfig(targetCountry, slotId, excludeAccountIds);
+  if (poolProxy) return poolProxy;
+
+  try {
+    if (!fs.existsSync(PROXIES_FILE)) return { proxy: null, source: 'direct', country: 'DIRECT', sessionId: 'none', accountId: null };
+    const lines = fs.readFileSync(PROXIES_FILE, 'utf-8').split('\n');
+    for (const raw of lines) {
+      const line = raw.trim();
+      if (!line || line.startsWith('#')) continue;
+      const atMatch = line.replace(/^https?:\/\//, '').match(/^(.+?):(.+?)@(.+?):(\d+)$/);
+      if (atMatch) {
+        return { proxy: { username: atMatch[1], password: atMatch[2], host: atMatch[3], port: parseInt(atMatch[4], 10) }, source: 'proxies.txt', country: 'PROXY', sessionId: 'file', accountId: null };
+      }
+    }
+  } catch (_) {}
+  return { proxy: null, source: 'direct', country: 'DIRECT', sessionId: 'none', accountId: null };
+}
+
+/**
  * Expands an ouo.io or ouo.press shortlink to its destination URL
  *
  * @param {string} shortlinkUrl
@@ -236,29 +276,78 @@ async function expandOuo(shortlinkUrl, options = {}) {
   const slotId = options.slotId || null;
   const excludeAccountIds = options.excludeAccountIds || [];
   const targetCountry = options.country || null;
-  const sbrConfig = getScrapingBrowserConfig(targetCountry, slotId, excludeAccountIds);
-  if (!sbrConfig) {
-    throw new Error('Bright Data Scraping Browser credentials are required for ouo.io');
+  const proxyEngine = (options.proxyEngine || '').toLowerCase();
+  let engineMode = (options.mode || process.env.BROWSER_MODE || 'scraping_browser').toLowerCase();
+
+  // If specific proxy engine was explicitly requested
+  if (proxyEngine === 'bright_isp' || proxyEngine === 'local' || proxyEngine === 'rainproxy' || proxyEngine === 'rainproxy_worldwide' || proxyEngine === 'direct') {
+    engineMode = 'local';
+  } else if (proxyEngine === 'scraping_browser') {
+    engineMode = 'scraping_browser';
+  } else if (engineMode === 'dual') {
+    // In dual mode without explicit provider engine lock, alternate slots
+    engineMode = (slotId && slotId % 2 === 1) ? 'scraping_browser' : 'local';
   }
 
-  log(`🚀 Starting expansion for token: ${token} (${shortlinkUrl}) [${sbrConfig.accountName}]`);
-  log(`🌍 Proxy Country: ${sbrConfig.country}, Session: ${sbrConfig.sessionId}`);
+  let sbrConfig = engineMode === 'scraping_browser' ? getScrapingBrowserConfig(targetCountry, slotId, excludeAccountIds) : null;
+  let isScrapingBrowser = engineMode === 'scraping_browser' && !!sbrConfig;
+
+  // Fallback to Local Chromium if Scraping Browser credentials/accounts unavailable
+  if (engineMode === 'scraping_browser' && !sbrConfig) {
+    log('[Engine] Scraping Browser unavailable, falling back to Local Chromium + ISP Proxy');
+    isScrapingBrowser = false;
+  }
+
+  let proxyResult = null;
+  let proxy = null;
+  if (!isScrapingBrowser) {
+    if (options.proxy) {
+      proxyResult = { proxy: options.proxy, source: 'custom', country: 'CUSTOM', sessionId: 'custom', accountId: null };
+    } else if (proxyEngine === 'rainproxy' || proxyEngine === 'rainproxy_worldwide') {
+      const rp = providerManager.getRainProxyConfig ? providerManager.getRainProxyConfig(targetCountry, proxyEngine) : null;
+      if (rp && rp.proxy) {
+        proxyResult = { proxy: rp.proxy, source: rp.source, country: rp.country || 'ANY', sessionId: rp.sessionId || 'rainproxy', accountId: null };
+      } else {
+        log(`[Engine] ⚠️ ${proxyEngine} config unavailable, falling back to Bright Data ISP`);
+        proxyResult = await bdPool.getValidatedProxyConfig(targetCountry, slotId, excludeAccountIds, 3, 7500);
+      }
+    } else if (proxyEngine === 'direct') {
+      proxyResult = null;
+    } else {
+      proxyResult = await bdPool.getValidatedProxyConfig(targetCountry, slotId, excludeAccountIds, 3, 7500);
+      if (!proxyResult) {
+        log(`[Engine] ⚠️ Pre-flight check failed for all candidate accounts; falling back to standard selection.`);
+        proxyResult = getProxy(targetCountry, slotId, excludeAccountIds);
+      } else {
+        log(`[Engine] ⚡ Pre-flight proxy check PASSED in ${proxyResult.preflight?.latencyMs || 0}ms [${proxyResult.accountName}] (IP: ${proxyResult.preflight?.data?.ip || 'Verified'})`);
+      }
+    }
+    proxy = proxyResult ? proxyResult.proxy : null;
+  }
+
+  log(`🚀 Starting expansion for token: ${token} (${shortlinkUrl}) [Engine: ${isScrapingBrowser ? (sbrConfig?.accountName || 'Scraping Browser') : (proxyEngine || 'bright_isp')}]`);
+  if (isScrapingBrowser) {
+    log(`🌍 Proxy Country: ${sbrConfig.country}, Session: ${sbrConfig.sessionId}`);
+  } else {
+    log(`🌍 Proxy: ${proxy ? `${proxy.host}:${proxy.port}` : 'Direct'}, Country: ${proxyResult?.country || 'ANY'}`);
+  }
 
   const sessionUa = options.uaConfig || getRandomAndroidUA();
   log(`[Fingerprint] Device: ${sessionUa.deviceLabel || 'Android Mobile'} (${sessionUa.deviceModel || 'Android'}) | Screen: ${sessionUa.screen?.width}x${sessionUa.screen?.height} | Viewport: ${sessionUa.viewport?.width}x${sessionUa.viewport?.height} (Scale: ${sessionUa.viewport?.deviceScaleFactor}) | Mem: ${sessionUa.deviceMemory}GB | Cores: ${sessionUa.hardwareConcurrency}`);
 
   const proxyDetails = {
-    country: sbrConfig.country,
-    countryCode: sbrConfig.country,
-    ip: 'ScrapingBrowser',
-    city: '',
-    source: sbrConfig.source,
-    sessionId: sbrConfig.sessionId,
-    accountId: sbrConfig.accountId,
-    accountName: sbrConfig.accountName,
+    country: isScrapingBrowser ? sbrConfig.country : (proxyResult?.country || 'ANY'),
+    countryCode: isScrapingBrowser ? sbrConfig.country : (proxyResult?.country || 'ANY'),
+    ip: isScrapingBrowser ? 'ScrapingBrowser' : (proxyResult?.preflight?.data?.ip || (proxy ? `${proxy.host}:${proxy.port}` : 'Direct')),
+    city: proxyResult?.preflight?.data?.geo?.city || '',
+    source: isScrapingBrowser ? sbrConfig.source : (proxyResult?.source || (proxy ? 'Proxy' : 'Direct')),
+    sessionId: isScrapingBrowser ? sbrConfig.sessionId : (proxyResult?.sessionId || ''),
+    accountId: isScrapingBrowser ? sbrConfig.accountId : (proxyResult?.accountId || null),
+    accountName: isScrapingBrowser ? sbrConfig.accountName : (proxyResult?.accountName || (proxy ? (proxyEngine.startsWith('rainproxy') ? proxyResult?.source || 'RainProxy' : 'Bright Data') : 'Direct')),
     bandwidthKB: 0,
-    mode: 'scraping_browser',
-    engine: 'Browser API',
+    mode: isScrapingBrowser ? 'scraping_browser' : 'local',
+    engine: isScrapingBrowser ? 'Browser API' : (proxyEngine === 'rainproxy_worldwide' ? 'RainProxy Worldwide' : (proxyEngine === 'rainproxy' ? 'RainProxy US' : (proxyEngine === 'bright_isp' ? 'Bright ISP' : (proxyEngine === 'direct' ? 'Direct' : 'Proxy')))),
+    engineKey: isScrapingBrowser ? 'scraping_browser' : (proxyEngine || 'bright_isp'),
     device: sessionUa.deviceLabel || 'Android (Mobile)',
     deviceType: 'Android'
   };
@@ -270,30 +359,102 @@ async function expandOuo(shortlinkUrl, options = {}) {
   let browser;
   let page;
   let trackerBytes = 0;
+  let bytesTransferred = 0;
 
   try {
-    const maskedWs = sbrConfig.wsEndpoint.replace(/:([^:@]+)@/, ':****@');
-    log(`Connecting to Scraping Browser: ${maskedWs}`);
-    try {
-      browser = await puppeteer.connect({ browserWSEndpoint: sbrConfig.wsEndpoint });
-    } catch (connErr) {
-      const isAuthOrSuspended = connErr.message && (
-        connErr.message.includes('407') ||
-        connErr.message.includes('403') ||
-        connErr.message.includes('Unexpected server response') ||
-        connErr.message.includes('authentication') ||
-        connErr.message.includes('suspended') ||
-        connErr.message.includes('Zone not found')
-      );
-      if (isAuthOrSuspended) {
-        bdPool.markAccountFailed(sbrConfig.accountId, connErr.message);
-        throw new Error(`[Account #${sbrConfig.accountId} Failed] ${connErr.message}`);
+    if (isScrapingBrowser) {
+      const maskedWs = sbrConfig.wsEndpoint.replace(/:([^:@]+)@/, ':****@');
+      log(`Connecting to Scraping Browser: ${maskedWs}`);
+      try {
+        browser = await puppeteer.connect({ browserWSEndpoint: sbrConfig.wsEndpoint });
+      } catch (connErr) {
+        const isAuthOrSuspended = connErr.message && (
+          connErr.message.includes('407') ||
+          connErr.message.includes('403') ||
+          connErr.message.includes('Unexpected server response') ||
+          connErr.message.includes('authentication') ||
+          connErr.message.includes('suspended') ||
+          connErr.message.includes('Zone not found')
+        );
+        if (isAuthOrSuspended) {
+          bdPool.markAccountFailed(sbrConfig.accountId, connErr.message);
+          throw new Error(`[Account #${sbrConfig.accountId} Failed] ${connErr.message}`);
+        }
+        throw connErr;
       }
-      throw connErr;
+
+      page = await browser.newPage();
+    } else {
+      const chromePath = getChromePath();
+      log(`[Engine] Starting Local Chromium + Real-Browser [Chrome: ${chromePath || 'default'}]`);
+      const chromeArgs = [
+        '--disable-gpu', '--disable-software-rasterizer',
+        '--disable-remote-fonts',
+        '--autoplay-policy=document-user-activation-required',
+        '--disable-background-networking',
+        '--disable-component-update',
+        '--disable-default-apps',
+        '--disable-sync',
+        '--mute-audio',
+        '--disable-domain-reliability',
+        '--force-webrtc-ip-handling-policy=default_public_interface_only',
+        '--webrtc-ip-handling-policy=default_public_interface_only',
+        '--enforce-webrtc-ip-permission-check',
+        `--window-size=${sessionUa.screen?.width || 1366},${sessionUa.screen?.height || 768}`,
+        '--disable-features=Prerender2,SpeculationRulesPrefetchProxy,MediaRouter,OptimizationHints,SubresourceFilter',
+        '--safebrowsing-disable-download-protection',
+        '--disable-extensions',
+        '--disable-client-side-phishing-detection'
+      ];
+      if (process.getuid && process.getuid() === 0) {
+        chromeArgs.push('--no-sandbox', '--disable-setuid-sandbox');
+      }
+
+      const connectOptions = {
+        headless: false,
+        turnstile: true,
+        disableXvfb: false,
+        args: chromeArgs,
+        customConfig: chromePath ? { chromePath } : {}
+      };
+
+      if (proxy) {
+        connectOptions.proxy = proxy;
+        log(`Proxy: ${proxy.host}:${proxy.port}`);
+      } else {
+        log('Using direct connection (no proxy)');
+      }
+
+      let conn;
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          conn = await connect(connectOptions);
+          break;
+        } catch (err) {
+          log(`Browser connect attempt ${attempt} failed: ${err.message}`);
+          if (attempt === 2) throw err;
+          await new Promise(r => setTimeout(r, 2000));
+        }
+      }
+
+      browser = conn.browser;
+      page = conn.page;
     }
 
-    page = await browser.newPage();
-    if (sessionUa.viewport) {
+    // Track network response transfer sizes across all browser modes (Scraping Browser & Local Chrome)
+    page.on('response', (res) => {
+      try {
+        const headers = res.headers();
+        const len = parseInt(headers['content-length'] || '0', 10);
+        if (len > 0) {
+          bytesTransferred += len;
+        } else {
+          bytesTransferred += 500; // minimal estimation for chunked responses
+        }
+      } catch (_) {}
+    });
+
+    if (sessionUa.viewport && isScrapingBrowser) {
       await page.setViewport({
         width: sessionUa.viewport.width,
         height: sessionUa.viewport.height,
@@ -311,12 +472,18 @@ async function expandOuo(shortlinkUrl, options = {}) {
       window.prompt = () => null;
     });
 
-    // Auto-close any background ad popup tabs
+    // Auto-close any background ad popup tabs & track popup network usage
     browser.on('targetcreated', async (target) => {
       try {
         if (target.type() === 'page') {
           const newPage = await target.page();
           if (newPage && page && newPage !== page) {
+            newPage.on('response', (res) => {
+              try {
+                const len = parseInt(res.headers()['content-length'] || '0', 10);
+                bytesTransferred += len > 0 ? len : 500;
+              } catch (_) {}
+            });
             log(`[Popup] Suppressed ad popup window: ${target.url()}`);
             await newPage.close().catch(() => {});
           }
@@ -327,15 +494,23 @@ async function expandOuo(shortlinkUrl, options = {}) {
     // Setup CDP Fetch interception to block ads, trackers, and images to save bandwidth
     const cdpSession = await page.createCDPSession();
 
-    // Anti-Detection: Apply browser stealth profile (Geo is natively managed by Scraping Browser)
+    if (!isScrapingBrowser) {
+      try {
+        const sessionCountry = proxyDetails.countryCode || targetCountry || 'us';
+        await applyBrowserGeoSpoof(page, cdpSession, sessionCountry);
+      } catch (_) {}
+    }
+
+    // Anti-Detection: Apply browser stealth profile
     await applyBrowserStealth(page, sessionUa, cdpSession);
 
-    await cdpSession.send('Fetch.enable', {
-      patterns: [
-        { requestStage: 'Request' },
-        { requestStage: 'Response' }
-      ]
-    });
+    if (isScrapingBrowser) {
+      await cdpSession.send('Fetch.enable', {
+        patterns: [
+          { requestStage: 'Request' },
+          { requestStage: 'Response' }
+        ]
+      });
 
     const BLOCKED_PATTERNS = [
       'doubleclick.net', 'googlesyndication.com', 'google-analytics.com',
@@ -507,6 +682,13 @@ async function expandOuo(shortlinkUrl, options = {}) {
         try { await cdpSession.send('Fetch.continueRequest', { requestId }).catch(() => {}); } catch (_) {}
       }
     });
+    } else {
+      if (proxy && proxy.username && proxy.password) {
+        try {
+          await page.authenticate({ username: proxy.username, password: proxy.password });
+        } catch (_) {}
+      }
+    }
 
     // Anti-Detection: Browser Profile Warming (Seeds cookies, history, cache before shortlink)
     // SBR is a managed cloud browser where every byte is metered.
@@ -660,12 +842,18 @@ async function expandOuo(shortlinkUrl, options = {}) {
             }
           }
         }
-        if ((!tokenVal || tokenVal.length < 10) && typeof window.turnstile !== 'undefined' && typeof window.turnstile.getResponse === 'function') {
+        if ((!tokenVal || tokenVal.length < 10) && typeof window.turnstile !== 'undefined') {
           try {
-            const apiToken = window.turnstile.getResponse();
-            if (apiToken && apiToken.length > 10) {
-              if (inp) inp.value = apiToken;
-              tokenVal = apiToken;
+            if (typeof window.turnstile.getResponse === 'function') {
+              const apiToken = window.turnstile.getResponse();
+              if (apiToken && apiToken.length > 10) {
+                if (inp) inp.value = apiToken;
+                tokenVal = apiToken;
+              }
+            }
+            if ((!tokenVal || tokenVal.length < 10) && typeof window.turnstile.execute === 'function' && !window.__turnstileExecTriggered) {
+              window.__turnstileExecTriggered = true;
+              try { window.turnstile.execute(); } catch (_) {}
             }
           } catch (_) {}
         }
@@ -695,10 +883,10 @@ async function expandOuo(shortlinkUrl, options = {}) {
         break;
       }
 
-      // If page has no Turnstile widget and button is enabled
-      if (!turnstileInfo.hasWidget && turnstileInfo.btnEnabled && i >= 2) {
+      // Advance if invisible Turnstile verified and button is enabled, OR if no widget present
+      if ((!turnstileInfo.hasWidget || (turnstileInfo.isInvisible && turnstileInfo.btnEnabled)) && turnstileInfo.btnEnabled && i >= 3) {
         turnstileSolved = true;
-        log(`[Step 1] Form is ready without Turnstile widget (${i}s)`);
+        log(`[Step 1] Form is ready (invisible=${turnstileInfo.isInvisible}, hasWidget=${turnstileInfo.hasWidget}, ${i}s)`);
         break;
       }
 
@@ -743,20 +931,50 @@ async function expandOuo(shortlinkUrl, options = {}) {
       log(`[Step 1] Navigation note: ${e.message}`);
     });
 
+    // Remove disabled state from button in DOM
     await page.evaluate(() => {
       const btn = document.querySelector('#btn-main, button[type=submit], input[type=submit]');
       if (btn) {
         btn.classList.remove('disabled');
         btn.removeAttribute('disabled');
       }
-      const form = document.querySelector('#form-captcha') || document.querySelector('form');
-      if (form) {
-        // Direct prototype submit bypasses hijacked ad click listeners
-        HTMLFormElement.prototype.submit.call(form);
-      } else if (btn) {
-        btn.click();
+    }).catch(() => {});
+
+    // First attempt: Genuine Puppeteer mouse click on the button (triggers trusted user gesture & Turnstile edge verification)
+    let btnClicked = false;
+    try {
+      const btnHandle = await page.$('#btn-main, #form-captcha button[type=submit], #form-captcha button, button[type=submit]');
+      if (btnHandle) {
+        const box = await btnHandle.boundingBox().catch(() => null);
+        if (box && box.width > 0 && box.height > 0) {
+          const cx = box.x + box.width / 2;
+          const cy = box.y + box.height / 2;
+          await page.mouse.move(cx, cy, { steps: 3 }).catch(() => {});
+          await page.mouse.down().catch(() => {});
+          await new Promise(r => setTimeout(r, 80));
+          await page.mouse.up().catch(() => {});
+          btnClicked = true;
+          log(`[Step 1] Clicked "I'M A HUMAN" button via mouse click at (${cx.toFixed(0)}, ${cy.toFixed(0)})`);
+        } else {
+          await btnHandle.click().catch(() => {});
+          btnClicked = true;
+          log(`[Step 1] Clicked "I'M A HUMAN" button via element click`);
+        }
       }
-    });
+    } catch (_) {}
+
+    // Fallback: If click didn't trigger navigation within 1.5s, execute prototype submit
+    await new Promise(r => setTimeout(r, 1500));
+    const isNavStarted = await page.evaluate(() => document.readyState !== 'complete' || window.__ouoNavStarted).catch(() => false);
+    if (!isNavStarted) {
+      await page.evaluate(() => {
+        window.__ouoNavStarted = true;
+        const form = document.querySelector('#form-captcha') || document.querySelector('form');
+        if (form) {
+          HTMLFormElement.prototype.submit.call(form);
+        }
+      }).catch(() => {});
+    }
 
     await navStep2;
 
@@ -815,7 +1033,66 @@ async function expandOuo(shortlinkUrl, options = {}) {
       }).catch(() => ({ isCf: false, isErr: false, isHomepage: false, btnText: '', btnDisabled: true, timerText: '', hasBtn: false, isOuoStep2Btn: false }));
 
       if (pageStatus.isCf) {
-        log(`[Step 2] Cloudflare challenge active on /go/ page, waiting... (${i}s)`);
+        log(`[Step 2] Cloudflare challenge active on /go/ page, resolving... (${i}s)`);
+
+        // Active click on Cloudflare Turnstile checkbox / challenge stage if present
+        try {
+          const cfBox = await page.evaluate(() => {
+            const selectors = [
+              '.cf-turnstile', '[data-sitekey]', 'iframe[src*="cloudflare"]',
+              'iframe[src*="challenge"]', '#challenge-stage', '.challenge-platform',
+              '#cf-challenge-running', '.ctp-checkbox-label', '#challenge-form',
+              'input[type="checkbox"]'
+            ];
+            for (const sel of selectors) {
+              const el = document.querySelector(sel);
+              if (el) {
+                const rect = el.getBoundingClientRect();
+                if (rect.width > 0 && rect.height > 0) {
+                  return {
+                    x: rect.x + Math.min(35, rect.width * 0.15),
+                    y: rect.y + rect.height / 2,
+                    sel
+                  };
+                }
+              }
+            }
+            // Turnstile container heuristic (300x65px box)
+            const allDivs = document.querySelectorAll('div');
+            for (const item of allDivs) {
+              try {
+                const rect = item.getBoundingClientRect();
+                if (rect.width >= 280 && rect.width <= 320 && rect.height >= 40 && rect.height <= 95) {
+                  return {
+                    x: rect.x + 30,
+                    y: rect.y + rect.height / 2,
+                    sel: 'turnstile-container'
+                  };
+                }
+              } catch (_) {}
+            }
+            return null;
+          }).catch(() => null);
+
+          if (cfBox) {
+            log(`[Step 2] Clicking Cloudflare checkbox at (${cfBox.x.toFixed(0)}, ${cfBox.y.toFixed(0)}) [${cfBox.sel}]`);
+            await page.mouse.click(cfBox.x, cfBox.y).catch(() => {});
+          }
+
+          // Check inside child frames for Turnstile checkbox
+          const frames = page.frames();
+          for (const f of frames) {
+            if (f.url().includes('cloudflare') || f.url().includes('turnstile') || f.url().includes('challenge')) {
+              const box = await f.$('input[type="checkbox"], .ctp-checkbox-label, #challenge-stage, .mark, .cb-lb, label').catch(() => null);
+              if (box) {
+                await box.click().catch(() => {});
+                log('[Step 2] Clicked challenge element inside Cloudflare frame');
+                break;
+              }
+            }
+          }
+        } catch (_) {}
+
         await new Promise(r => setTimeout(r, 1500));
         continue;
       }
@@ -1057,8 +1334,10 @@ async function expandOuo(shortlinkUrl, options = {}) {
     }
 
     const durationMs = Date.now() - startTime;
-    const bandwidthKB = (trackerBytes / 1024).toFixed(1);
-    proxyDetails.bandwidthKB = parseFloat(bandwidthKB);
+    const finalBytes = bytesTransferred > 0 ? bytesTransferred : trackerBytes;
+    const bandwidthKB = Math.max(1, Math.round(finalBytes / 1024));
+    proxyDetails.bandwidthKB = bandwidthKB;
+    proxyDetails.dataUsedKb = bandwidthKB;
 
     log(`🎉 SUCCESS! Resolved in ${(durationMs / 1000).toFixed(1)}s: ${destinationUrl} (Bandwidth: ~${bandwidthKB} KB)`);
 
@@ -1076,6 +1355,13 @@ async function expandOuo(shortlinkUrl, options = {}) {
     return destinationUrl;
 
   } finally {
+    try {
+      const finalBytes = bytesTransferred > 0 ? bytesTransferred : trackerBytes;
+      const bwKb = Math.round(finalBytes / 1024);
+      proxyDetails.dataUsedKb = bwKb;
+      proxyDetails.bandwidthKB = bwKb;
+      log(`[ouo.io] Bandwidth report: ~${bwKb} KB consumed`);
+    } catch (_) {}
     if (browser) {
       await browser.close().catch(() => {});
     }
@@ -1085,5 +1371,8 @@ async function expandOuo(shortlinkUrl, options = {}) {
 module.exports = {
   expandOuo,
   isOuo,
-  extractToken
+  extractToken,
+  getChromePath,
+  getProxy,
+  getScrapingBrowserConfig
 };

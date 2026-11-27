@@ -3,7 +3,7 @@
     "id": "droplink",
     "name": "Droplink",
     "enabled": false,
-    "engine": "rainproxy",
+    "engine": "rainproxy_worldwide",
     "domains": [
       "droplink.co",
       "droplink.net",
@@ -28,7 +28,7 @@
   "gplinks": {
     "id": "gplinks",
     "name": "GPLinks",
-    "enabled": true,
+    "enabled": false,
     "engine": "bright_isp",
     "domains": [
       "gplinks.co",
@@ -39,8 +39,8 @@
   "ouo": {
     "id": "ouo",
     "name": "ouo.io",
-    "enabled": true,
-    "engine": "scraping_browser",
+    "enabled": false,
+    "engine": "bright_isp",
     "domains": [
       "ouo.io",
       "ouo.press"
@@ -56,6 +56,17 @@
       "cpmlink.pro",
       "cpmlink.net",
       "cpm.link"
+    ]
+  },
+  "shrtfly": {
+    "id": "shrtfly",
+    "name": "ShrtFly",
+    "enabled": false,
+    "engine": "scraping_browser",
+    "domains": [
+      "shrtslug.biz",
+      "shrtfly.com",
+      "shrtfly.net"
     ]
   }
 }

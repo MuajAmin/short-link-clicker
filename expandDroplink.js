@@ -461,10 +461,10 @@ async function expandDroplinkSingle(shortlinkUrl, options = {}) {
   let proxyConfig = options.proxy;
 
   if (!proxyConfig) {
-    if (engine === 'rainproxy') {
-      proxyConfig = providerManager.getRainProxyConfig(options.country || 'US');
+    if (engine === 'rainproxy' || engine === 'rainproxy_worldwide') {
+      proxyConfig = providerManager.getRainProxyConfig(options.country || null, engine);
       if (proxyConfig) {
-        log(`[Droplink] ⚡ Using dedicated US residential proxy: ${proxyConfig.source} (Session: ${proxyConfig.sessionId})`);
+        log(`[Droplink] ⚡ Using dedicated ${proxyConfig.source} proxy (Session: ${proxyConfig.sessionId}, Country: ${proxyConfig.country})`);
       }
     } else if (engine === 'bright_isp') {
       // Attempt 1: Validate with requested country (Fast screening)
@@ -496,7 +496,7 @@ async function expandDroplinkSingle(shortlinkUrl, options = {}) {
           throw new Error(`[Droplink] All candidate proxy IPs belong to flagged proxy/hosting ASNs (WS Telecom / Liberty Global). Aborting click before AdLinkFly rejects credit.`);
         }
       } else {
-        proxyConfig = providerManager.getRainProxyConfig(options.country || 'US') || getProxy(null, slotId, excludeAccountIds);
+        proxyConfig = providerManager.getRainProxyConfig(options.country || null, engine) || getProxy(null, slotId, excludeAccountIds);
       }
     }
   }

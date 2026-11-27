@@ -29,6 +29,7 @@ const { expandDroplink, isDroplink } = require('./expandDroplink');
 const { expandShrinkme, isShrinkme } = require('./expandShrinkme');
 const { expandOuo, isOuo } = require('./expandOuo');
 const { expandCpmlink, isCpmlink } = require('./expandCpmlink');
+const { expandShrtfly, isShrtfly } = require('./expandShrtfly');
 
 function isGplinks(url) {
   return /gplinks?\.(co|com)/i.test(url);
@@ -40,7 +41,7 @@ const { bandwidthController } = require('./bandwidthController');
 const AsyncBufferedLogger = require('./asyncLogger');
 
 /**
- * Expand shortlinks using the appropriate provider engine (GPLinks, Droplink, ShrinkMe, ouo.io, or CPMLink)
+ * Expand shortlinks using the appropriate provider engine (GPLinks, Droplink, ShrinkMe, ouo.io, CPMLink, or ShrtFly)
  */
 async function expandLink(url, options = {}) {
   if (isDroplink(url)) {
@@ -54,6 +55,9 @@ async function expandLink(url, options = {}) {
   }
   if (isCpmlink(url)) {
     return await expandCpmlink(url, options);
+  }
+  if (isShrtfly(url)) {
+    return await expandShrtfly(url, options);
   }
   return await expandGplinks(url, options);
 }
@@ -134,16 +138,26 @@ const stats = {
   durations: [],
   lastClick: null,
   concurrency: CONCURRENCY,
-  slots: Array.from({ length: CONCURRENCY }, (_, i) => ({
-    id: i + 1,
-    state: 'STARTING',
-    link: '',
-    cycle: 1,
-    linkIndex: 0,
-    totalLinks: 0,
-    delaySeconds: 0,
-    delayStartedAt: null
-  })),
+  slots: Array.from({ length: CONCURRENCY }, (_, i) => {
+    const rawMode = (process.env.BROWSER_MODE || 'scraping_browser').toLowerCase();
+    const isCloud = rawMode === 'scraping_browser' || (rawMode === 'dual' && (i + 1) % 2 === 1);
+    const eng = isCloud ? 'scraping_browser' : 'bright_isp';
+    const engInfo = providerManager.getEngineInfo(eng);
+    return {
+      id: i + 1,
+      state: 'STARTING',
+      link: '',
+      cycle: 1,
+      linkIndex: 0,
+      totalLinks: 0,
+      delaySeconds: 0,
+      delayStartedAt: null,
+      mode: isCloud ? 'scraping_browser' : 'local',
+      engine: eng,
+      engineLabel: engInfo.shortLabel,
+      engineIcon: engInfo.icon
+    };
+  }),
   currentStatus: {
     state: 'STARTING',
     link: '',
@@ -357,13 +371,12 @@ function killOrphanChromium(force = false) {
 
 /**
  * Generates a random integer delay in seconds within [min, max]
- * @param {number} [min=MIN_DELAY_SEC]
- * @param {number} [max=MAX_DELAY_SEC]
- * @returns {number}
  */
-function getRandomDelaySeconds(min = MIN_DELAY_SEC, max = MAX_DELAY_SEC) {
-  const lower = Math.min(min, max);
-  const upper = Math.max(min, max);
+function getRandomDelaySeconds(min = null, max = null) {
+  const currentMin = (min !== null && min !== undefined) ? min : parseInt(process.env.MIN_DELAY || '60', 10);
+  const currentMax = (max !== null && max !== undefined) ? max : parseInt(process.env.MAX_DELAY || '180', 10);
+  const lower = Math.min(currentMin, currentMax);
+  const upper = Math.max(currentMin, currentMax);
   return Math.floor(Math.random() * (upper - lower + 1)) + lower;
 }
 
@@ -598,16 +611,28 @@ function getAvailableCountriesList() {
 
 const TIER1_RESIDENTIAL_COUNTRIES = ['us', 'gb', 'de', 'ca', 'au', 'fr', 'nl', 'es', 'it'];
 const ADLINKFLY_CLEAN_COUNTRIES = ['us', 'gb', 'ca', 'de', 'au', 'it', 'se'];
+const GPLINKS_CLEAN_COUNTRIES = ['us', 'gb', 'ca', 'de', 'au', 'es'];
 
 function allocateCountryForSlot(slotId, currentLink = '') {
   let all = getAvailableCountriesList();
   if (all.length === 0) return null;
 
-  // For Droplink & ShrinkMe (which strictly enforce unique residential IP reputation),
-  // prioritize clean Tier-1 countries with unflagged residential ISP subnet pools
-  const isAdLinkFly = currentLink && (isDroplink(currentLink) || isShrinkme(currentLink));
-  if (isAdLinkFly) {
-    const cleanPool = all.filter(c => ADLINKFLY_CLEAN_COUNTRIES.includes(c));
+  // For GPLinks, Cloudflare Turnstile trust score is dramatically highest on US residential/ISP subnets.
+  // Bright Data generates a distinct residential IP per session, so multiple slots never collide on the same IP.
+  const isGplinks = currentLink.includes('gplinks.co') || currentLink.includes('gplinks.com');
+  if (isGplinks) {
+    if (all.includes('us')) {
+      activeSlotCountries.set(slotId, 'us');
+      lastSlotCountries.set(slotId, 'us');
+      return 'us';
+    }
+    const gpPool = all.filter(c => GPLINKS_CLEAN_COUNTRIES.includes(c));
+    if (gpPool.length > 0) {
+      all = gpPool;
+    }
+  } else {
+    // Prioritize clean Tier-1 countries with trusted residential/ISP reputation
+    const cleanPool = all.filter(c => TIER1_RESIDENTIAL_COUNTRIES.includes(c));
     if (cleanPool.length > 0) {
       all = cleanPool;
     }
@@ -655,7 +680,8 @@ async function runSlot(slotId) {
   logInfo(`[Slot #${slotId}] Worker slot initialized and ready.`);
 
   while (isRunning) {
-    if (isPaused) {
+    try {
+      if (isPaused) {
       slot.state = 'PAUSED';
       await slotSleep(slotId, 3000);
       continue;
@@ -684,20 +710,77 @@ async function runSlot(slotId) {
       continue;
     }
 
+    // Dynamic Browser Mode & Provider Engine Selection
+    const globalMode = (process.env.BROWSER_MODE || 'dual').toLowerCase();
     const providerEngine = providerManager.getProviderEngine(providerKey);
-    const engineInfo = providerManager.getEngineInfo(providerEngine);
-    const isBrowserApi = providerEngine === 'scraping_browser';
-    const initialEngineMode = isBrowserApi ? 'scraping_browser' : 'local';
-    const slotEngineMode = initialEngineMode;
-    const initialEngine = isBrowserApi ? 'Browser API' : (providerEngine === 'rainproxy' ? 'RainProxy' : 'Proxy');
-    const modeTag = `${engineInfo.icon} ${engineInfo.shortLabel}`;
+
+    // Determine effective engine & mode for this slot
+    let effectiveEngine = providerEngine;
+    let slotEngineMode = 'local';
+    let isBrowserApi = false;
+
+    // Check if provider uses browser automation vs direct HTTP
+    const isBrowserProvider = providerKey === 'gplinks' || providerKey === 'ouo' || providerKey === 'cpmlink';
+
+    if (isBrowserProvider) {
+      if (globalMode === 'local') {
+        // Global Local mode forces local execution with the provider's proxy engine (or bright_isp)
+        effectiveEngine = (providerEngine === 'scraping_browser') ? 'bright_isp' : providerEngine;
+        slotEngineMode = 'local';
+        isBrowserApi = false;
+      } else if (globalMode === 'scraping_browser') {
+        // Global Scraping Browser forces Cloud API
+        effectiveEngine = 'scraping_browser';
+        slotEngineMode = 'scraping_browser';
+        isBrowserApi = true;
+      } else if (providerEngine !== 'scraping_browser') {
+        // If user explicitly configured a specific proxy engine for this provider (e.g. bright_isp, rainproxy, local, direct)
+        effectiveEngine = providerEngine;
+        slotEngineMode = 'local';
+        isBrowserApi = false;
+      } else if (globalMode === 'dual') {
+        // Dual Hybrid mode on Scraping Browser provider:
+        // Odd slots use Cloud Scraping Browser, Even slots use Local Chromium + Bright ISP Proxy
+        const isCloudSlot = (slotId % 2 === 1);
+        if (isCloudSlot) {
+          effectiveEngine = 'scraping_browser';
+          slotEngineMode = 'scraping_browser';
+          isBrowserApi = true;
+        } else {
+          effectiveEngine = 'bright_isp';
+          slotEngineMode = 'local';
+          isBrowserApi = false;
+        }
+      } else {
+        effectiveEngine = providerEngine;
+        slotEngineMode = (effectiveEngine === 'scraping_browser') ? 'scraping_browser' : 'local';
+        isBrowserApi = (slotEngineMode === 'scraping_browser');
+      }
+    } else {
+      // HTTP providers (Droplink, Shrinkme) use HTTP proxy engines
+      effectiveEngine = (providerEngine === 'scraping_browser') ? 'bright_isp' : providerEngine;
+      slotEngineMode = 'local';
+      isBrowserApi = false;
+    }
+
+    const engineInfo = providerManager.getEngineInfo(effectiveEngine);
+    const initialEngine = isBrowserApi
+      ? 'Browser API'
+      : (effectiveEngine === 'bright_isp' ? 'Bright ISP' : (effectiveEngine === 'rainproxy_worldwide' ? 'RainProxy Worldwide' : (effectiveEngine === 'rainproxy' ? 'RainProxy US' : (effectiveEngine === 'local' ? 'Local Proxy' : (effectiveEngine === 'direct' ? 'Direct' : 'Proxy')))));
+    const modeTag = globalMode === 'dual'
+      ? `${engineInfo.icon} ${engineInfo.shortLabel} [Dual]`
+      : `${engineInfo.icon} ${engineInfo.shortLabel}`;
 
     slot.state = 'RESOLVING';
     slot.link = currentLink;
     slot.cycle = item.cycle;
     slot.linkIndex = item.linkIndex;
     slot.totalLinks = item.totalLinks;
-    slot.mode = initialEngineMode;
+    slot.mode = slotEngineMode;
+    slot.engine = effectiveEngine;
+    slot.engineLabel = engineInfo.shortLabel;
+    slot.engineIcon = engineInfo.icon;
+    slot.modeTag = modeTag;
 
     // Synchronize global status view for dashboard
     stats.currentStatus.state = 'ACTIVE';
@@ -705,6 +788,10 @@ async function runSlot(slotId) {
     stats.currentStatus.cycle = item.cycle;
     stats.currentStatus.linkIndex = item.linkIndex;
     stats.currentStatus.totalLinks = item.totalLinks;
+    stats.currentStatus.mode = slotEngineMode;
+    stats.currentStatus.engine = effectiveEngine;
+    stats.currentStatus.engineLabel = engineInfo.shortLabel;
+    stats.currentStatus.engineIcon = engineInfo.icon;
 
     // Allocate an anti-collision country exclusively for this slot
     let targetCountry = allocateCountryForSlot(slotId, currentLink);
@@ -725,20 +812,24 @@ async function runSlot(slotId) {
       proxyDetails: {
         country: targetCountry || 'ANY',
         countryCode: targetCountry || 'ANY',
-        mode: initialEngineMode,
+        mode: slotEngineMode,
         engine: initialEngine,
+        engineKey: effectiveEngine,
+        engineLabel: engineInfo.shortLabel,
+        engineIcon: engineInfo.icon,
         ip: initialEngine === 'Browser API' ? 'ScrapingBrowser' : 'Pending...'
       }
     };
 
     try {
-      const CLICK_TIMEOUT_MS = 270000;
+      const isGplinks = currentLink.includes('gplinks.co') || currentLink.includes('gplinks.com');
+      const CLICK_TIMEOUT_MS = isGplinks ? 550000 : 270000;
       const failedAccountIds = [];
 
       const attemptExpand = async (countryToUse = targetCountry, overrideMode = null) => {
         let timeoutHandle;
         const timeoutPromise = new Promise((_, reject) => {
-          timeoutHandle = setTimeout(() => reject(new Error('Click resolution timed out after 270s')), CLICK_TIMEOUT_MS);
+          timeoutHandle = setTimeout(() => reject(new Error(`Click resolution timed out after ${(CLICK_TIMEOUT_MS / 1000).toFixed(0)}s`)), CLICK_TIMEOUT_MS);
         });
         return await Promise.race([
           expandLink(currentLink, {
@@ -747,8 +838,8 @@ async function runSlot(slotId) {
             context: expandContext,
             country: countryToUse,
             slotId,
-            mode: overrideMode || (isBrowserApi ? 'scraping_browser' : initialEngineMode),
-            proxyEngine: providerEngine,
+            mode: overrideMode || slotEngineMode,
+            proxyEngine: effectiveEngine,
             excludeAccountIds: failedAccountIds
           }),
           timeoutPromise
@@ -807,12 +898,15 @@ async function runSlot(slotId) {
             proxyDetails: {
               country: targetCountry || 'ANY',
               countryCode: targetCountry || 'ANY',
-              mode: initialEngineMode,
+              mode: slotEngineMode,
               engine: initialEngine,
+              engineKey: effectiveEngine,
+              engineLabel: engineInfo.shortLabel,
+              engineIcon: engineInfo.icon,
               ip: initialEngine === 'Browser API' ? 'ScrapingBrowser' : 'Pending...'
             }
           };
-          targetCountry = allocateCountryForSlot(slotId);
+          targetCountry = allocateCountryForSlot(slotId, currentLink);
           expandOutput = await attemptExpand(targetCountry);
         } else {
           const isRetryable = firstErr.message && (
@@ -914,6 +1008,9 @@ async function runSlot(slotId) {
               firstErr.message.includes('Bad Request.') ||
               firstErr.message.includes('Destination host did not contain #go-link form') ||
               firstErr.message.includes('Unexpected Status 502') ||
+              firstErr.message.includes('redirected to homepage') ||
+              firstErr.message.includes('Turnstile solver failed') ||
+              firstErr.message.includes('Cloudflare challenge') ||
               firstErr.message.includes('proxy_error') ||
               firstErr.message.includes('peer_err') ||
               firstErr.message.includes('EPROTO') ||
@@ -930,8 +1027,8 @@ async function runSlot(slotId) {
 
             // For Browser API links, stay on Scraping Browser with rotated account
             let retryEngine = initialEngine;
-            let retryEngineMode = initialEngineMode;
-            let retryModeArg = isBrowserApi ? 'scraping_browser' : initialEngineMode;
+            let retryEngineMode = slotEngineMode;
+            let retryModeArg = slotEngineMode;
 
             if (isBrowserApi) {
               retryEngine = 'Browser API';
@@ -948,6 +1045,9 @@ async function runSlot(slotId) {
                 countryCode: targetCountry || 'ANY',
                 mode: retryEngineMode,
                 engine: retryEngine,
+                engineKey: effectiveEngine,
+                engineLabel: engineInfo.shortLabel,
+                engineIcon: engineInfo.icon,
                 ip: retryEngine === 'Browser API' ? 'ScrapingBrowser' : 'Pending...'
               }
             };
@@ -1021,22 +1121,6 @@ async function runSlot(slotId) {
       bandwidthController.recordTransfer(expandContext.proxyDetails.bandwidthKB * 1024);
     }
 
-    // Log result to earnings.log via async buffered queue
-    const logEntry = {
-      timestamp: new Date().toISOString(),
-      link: currentLink,
-      result: finalResult,
-      success: isSuccess,
-      duration_ms: durationMs,
-      slot_id: slotId
-    };
-    logResult(logEntry);
-
-    // Atomically update counters and metrics
-    stats.totalAttempts += 1;
-    stats.durations.push(durationMs);
-    if (stats.durations.length > 50) stats.durations.shift();
-
     const proxyInfo = expandContext.proxyDetails || {};
     const countryCode = (proxyInfo.countryCode || proxyInfo.country || 'UNKNOWN').toUpperCase();
     if (countryCode && countryCode !== 'UNKNOWN' && countryCode !== 'ANY') {
@@ -1046,9 +1130,32 @@ async function runSlot(slotId) {
     const isBrowserClick =
       proxyInfo.mode === 'scraping_browser' ||
       proxyInfo.engine === 'Browser API' ||
-      initialEngineMode === 'scraping_browser' ||
+      slotEngineMode === 'scraping_browser' ||
       isBrowserApi;
-    const logModeTag = isBrowserClick ? '☁️ Cloud API' : '🖥️ Local Proxy';
+    const logModeTag = isBrowserClick ? '☁️ Cloud API' : `${engineInfo.icon} ${engineInfo.shortLabel}`;
+
+    // Atomically update counters and metrics
+    stats.totalAttempts += 1;
+    stats.durations.push(durationMs);
+    if (stats.durations.length > 50) stats.durations.shift();
+
+    // Log result to earnings.log via async buffered queue
+    const logEntry = {
+      timestamp: new Date().toISOString(),
+      link: currentLink,
+      result: finalResult,
+      success: isSuccess,
+      duration_ms: durationMs,
+      slot_id: slotId,
+      mode: isBrowserClick ? 'browser_api' : 'proxy',
+      engine: effectiveEngine,
+      engine_label: engineInfo.shortLabel,
+      account: proxyInfo.accountName || (proxyInfo.accountId ? `Account #${proxyInfo.accountId}` : null),
+      ip: proxyInfo.ip || null,
+      country: countryCode || null,
+      bandwidth_kb: proxyInfo.bandwidthKB ?? proxyInfo.dataUsedKb ?? 0
+    };
+    logResult(logEntry);
 
     stats.lastClick = {
       attempt: stats.totalAttempts,
@@ -1060,12 +1167,17 @@ async function runSlot(slotId) {
       ip: proxyInfo.ip || (isBrowserClick ? 'ScrapingBrowser' : 'Unknown'),
       isp: proxyInfo.isp || (isBrowserClick ? 'Bright Data Scraping Browser' : 'Bright Data ISP'),
       mode: isBrowserClick ? 'Browser API' : 'Proxy',
+      engine: effectiveEngine,
+      engineLabel: engineInfo.shortLabel,
+      engineIcon: engineInfo.icon,
+      modeDescription: `${engineInfo.icon} ${engineInfo.name} (${isBrowserClick ? 'Cloud API' : 'Local Chrome'})`,
       account: proxyInfo.accountName || (proxyInfo.accountId ? `Account #${proxyInfo.accountId}` : null),
+      bandwidthKB: proxyInfo.bandwidthKB ?? proxyInfo.dataUsedKb ?? 0,
       durationMs,
       timestamp: Date.now()
     };
 
-    const nextDelaySec = isRunning ? getRandomDelaySeconds(MIN_DELAY_SEC, MAX_DELAY_SEC) : 0;
+    const nextDelaySec = isRunning ? getRandomDelaySeconds() : 0;
 
     if (isSuccess) {
       stats.successes += 1;
@@ -1086,7 +1198,10 @@ async function runSlot(slotId) {
         totalLinks: item.totalLinks,
         nextDelaySec,
         mode: isBrowserApi ? 'browser_api' : 'proxy',
-        slotMode: slotEngineMode
+        slotMode: slotEngineMode,
+        engine: effectiveEngine,
+        engineInfo,
+        modeTag
       });
     } else {
       stats.failures += 1;
@@ -1104,7 +1219,10 @@ async function runSlot(slotId) {
         totalLinks: item.totalLinks,
         nextDelaySec,
         mode: isBrowserApi ? 'browser_api' : 'proxy',
-        slotMode: slotEngineMode
+        slotMode: slotEngineMode,
+        engine: effectiveEngine,
+        engineInfo,
+        modeTag
       });
 
       // Stochastic anti-clumping delay to prevent fail-fast synchrony across slots
@@ -1126,13 +1244,23 @@ async function runSlot(slotId) {
     killOrphanChromium(false);
 
     // Sleep delay for this specific slot
-    if (isRunning && nextDelaySec > 0) {
-      slot.state = 'SLEEPING';
-      slot.delaySeconds = nextDelaySec;
-      slot.delayStartedAt = Date.now();
-      const minutes = (nextDelaySec / 60).toFixed(1);
-      logWait(`[Slot #${slotId}] Sleeping ${colors.bold}${nextDelaySec}s${colors.reset} (${minutes}m) before next click...`);
-      await slotSleep(slotId, nextDelaySec * 1000);
+      if (isRunning && nextDelaySec > 0) {
+        slot.state = 'SLEEPING';
+        slot.delaySeconds = nextDelaySec;
+        slot.delayStartedAt = Date.now();
+        const minutes = (nextDelaySec / 60).toFixed(1);
+        logWait(`[Slot #${slotId}] Sleeping ${colors.bold}${nextDelaySec}s${colors.reset} (${minutes}m) before next click...`);
+        await slotSleep(slotId, nextDelaySec * 1000);
+      }
+    } catch (slotIterationErr) {
+      logError(`[Slot #${slotId}] Unexpected slot iteration error: ${slotIterationErr.message || slotIterationErr}`);
+      console.error(slotIterationErr);
+      slot.state = 'ERROR';
+      slot.link = '';
+      releaseCountryForSlot(slotId);
+      if (isRunning) {
+        await slotSleep(slotId, 5000);
+      }
     }
   }
 }
@@ -1174,6 +1302,41 @@ async function runWorker() {
       stats.currentStatus.state = 'ACTIVE';
       stats.slots.forEach(s => s.state = 'IDLE');
       interruptSleep();
+    },
+    onModeChanged: (newMode) => {
+      logInfo(`[Worker] 🌐 Global Browser Mode changed to: ${newMode}`);
+      stats.slots.forEach(s => {
+        if (s.state === 'SLEEPING' || s.state === 'IDLE') {
+          s.mode = (newMode === 'scraping_browser') ? 'scraping_browser' : 'local';
+          if (newMode === 'local') {
+            s.engine = 'bright_isp';
+            s.engineLabel = 'Bright ISP';
+            s.engineIcon = '⚡';
+          } else if (newMode === 'scraping_browser') {
+            s.engine = 'scraping_browser';
+            s.engineLabel = 'Browser API';
+            s.engineIcon = '☁️';
+          } else if (newMode === 'dual') {
+            const isCloud = (s.id % 2 === 1);
+            s.engine = isCloud ? 'scraping_browser' : 'bright_isp';
+            s.engineLabel = isCloud ? 'Browser API' : 'Bright ISP';
+            s.engineIcon = isCloud ? '☁️' : '⚡';
+          }
+        }
+      });
+      interruptSleep();
+    },
+    onRoutingChanged: (provKey, engId) => {
+      logInfo(`[Worker] 🔀 Provider "${provKey}" routing changed to: ${engId}`);
+      stats.slots.forEach(s => {
+        if (s.link && providerManager.getProviderKey(s.link) === provKey) {
+          const eng = providerManager.getEngineInfo(engId);
+          s.engine = engId;
+          s.engineLabel = eng.shortLabel;
+          s.engineIcon = eng.icon;
+        }
+      });
+      interruptSleep();
     }
   });
 
@@ -1207,7 +1370,17 @@ async function runWorker() {
         logInfo(`[Slot #${slotId}] Staggering start by ${(staggerDelay / 1000).toFixed(1)}s (jittered)...`);
         await slotSleep(slotId, staggerDelay);
       }
-      await runSlot(slotId);
+      while (isRunning) {
+        try {
+          await runSlot(slotId);
+        } catch (slotFatal) {
+          console.error(`${getTimestamp()} ${colors.red}[FATAL Slot #${slotId} ERROR]${colors.reset}`, slotFatal);
+          if (isRunning) {
+            logWarning(`[Slot #${slotId}] Auto-recovering slot in 5s...`);
+            await new Promise(r => setTimeout(r, 5000));
+          }
+        }
+      }
     })());
   }
 

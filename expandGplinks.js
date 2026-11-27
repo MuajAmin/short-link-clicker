@@ -14,6 +14,7 @@ const path = require('path');
 const http = require('http');
 const { connect } = require('puppeteer-real-browser');
 const bdPool = require('./brightDataPool');
+const providerManager = require('./providerManager');
 const { applyBrowserGeoSpoof } = require('./geoSpoof');
 const { applyBrowserStealth, getRandomChromeUA, getRandomAndroidUA } = require('./userAgent');
 const { getRandomOrganicReferrer } = require('./referrer');
@@ -177,11 +178,19 @@ async function expandGplinks(shortlinkUrl, options = {}) {
   };
 
   const excludeAccountIds = options.excludeAccountIds || [];
+  const proxyEngine = (options.proxyEngine || '').toLowerCase();
   let engineMode = (options.mode || process.env.BROWSER_MODE || 'scraping_browser').toLowerCase();
-  // GPLinks requires Scraping Browser to solve Cloudflare Turnstile in Phase 3
-  if (engineMode === 'dual' || engineMode === 'local' || engineMode === 'proxy') {
+
+  // If specific proxy engine was explicitly requested
+  if (proxyEngine === 'bright_isp' || proxyEngine === 'local' || proxyEngine === 'rainproxy' || proxyEngine === 'rainproxy_worldwide' || proxyEngine === 'direct') {
+    engineMode = 'local';
+  } else if (proxyEngine === 'scraping_browser') {
     engineMode = 'scraping_browser';
+  } else if (engineMode === 'dual') {
+    // In dual mode without explicit provider engine lock, alternate slots
+    engineMode = (slotId && slotId % 2 === 1) ? 'scraping_browser' : 'local';
   }
+
   const targetCountry = options.country || null;
   let sbrConfig = engineMode === 'scraping_browser' ? getScrapingBrowserConfig(targetCountry, slotId, excludeAccountIds) : null;
   let isScrapingBrowser = engineMode === 'scraping_browser' && !!sbrConfig;
@@ -211,7 +220,8 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     accountId: isScrapingBrowser ? sbrConfig.accountId : null,
     accountName: isScrapingBrowser ? sbrConfig.accountName : null,
     mode: isScrapingBrowser ? 'scraping_browser' : 'local',
-    engine: isScrapingBrowser ? 'Browser API' : 'Proxy',
+    engine: isScrapingBrowser ? 'Browser API' : (proxyEngine === 'rainproxy_worldwide' ? 'RainProxy Worldwide' : (proxyEngine === 'rainproxy' ? 'RainProxy US' : (proxyEngine === 'bright_isp' ? 'Bright ISP' : (proxyEngine === 'direct' ? 'Direct' : 'Proxy')))),
+    engineKey: isScrapingBrowser ? 'scraping_browser' : (proxyEngine || 'bright_isp'),
     device: sessionUa.deviceLabel || 'Android (Mobile)',
     deviceType: 'Android'
   };
@@ -222,11 +232,21 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     proxyDetails.sessionId = sbrConfig.sessionId;
     log(`[Engine] Using Bright Data Scraping Browser API (WebSocket CDP) [${sbrConfig.accountName}]`);
   } else {
-    log(`[Engine] Using Local Chromium + Real-Browser + ISP Proxy`);
+    log(`[Engine] Using Local Chromium + Real-Browser + Proxy [Engine: ${proxyEngine || 'bright_isp'}]`);
     if (options.proxy) {
       proxyResult = { proxy: options.proxy, source: 'custom', country: 'CUSTOM', sessionId: 'custom', accountId: null };
+    } else if (proxyEngine === 'rainproxy' || proxyEngine === 'rainproxy_worldwide') {
+      const rp = providerManager.getRainProxyConfig ? providerManager.getRainProxyConfig(targetCountry, proxyEngine) : null;
+      if (rp && rp.proxy) {
+        proxyResult = { proxy: rp.proxy, source: rp.source, country: rp.country || 'ANY', sessionId: rp.sessionId || 'rainproxy', accountId: null };
+      } else {
+        log(`[Engine] ⚠️ ${proxyEngine} config unavailable, falling back to Bright Data ISP`);
+        proxyResult = await bdPool.getValidatedProxyConfig(targetCountry, slotId, excludeAccountIds, 3, 7500);
+      }
+    } else if (proxyEngine === 'direct') {
+      proxyResult = null;
     } else {
-      proxyResult = await bdPool.getValidatedProxyConfig(targetCountry, slotId, excludeAccountIds, 3, 5000);
+      proxyResult = await bdPool.getValidatedProxyConfig(targetCountry, slotId, excludeAccountIds, 3, 7500);
       if (!proxyResult) {
         log(`[Engine] ⚠️ Pre-flight check failed for all candidate accounts; falling back to standard selection.`);
         proxyResult = getProxy(targetCountry, slotId, excludeAccountIds);
@@ -238,9 +258,9 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     proxyDetails.country = proxyResult?.country || 'ANY';
     proxyDetails.countryCode = proxyResult?.country || 'ANY';
     proxyDetails.sessionId = proxyResult?.sessionId || '';
-    proxyDetails.source = proxyResult?.source || 'Direct';
+    proxyDetails.source = proxyResult?.source || (proxy ? 'Proxy' : 'Direct');
     proxyDetails.accountId = proxyResult?.accountId || null;
-    proxyDetails.accountName = proxyResult?.accountName || null;
+    proxyDetails.accountName = proxyResult?.accountName || (proxy ? (proxyEngine.startsWith('rainproxy') ? proxyResult?.source || 'RainProxy' : 'Bright Data') : 'Direct');
 
     if (proxyResult?.preflight?.data) {
       const info = proxyResult.preflight.data;
@@ -1306,6 +1326,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
     let lastStepText = '';
     let lastTimerValue = -1;
     let restApiFallbackAttempted = false;
+    let lastKnownPageUrl = '';
     let state = null;
 
     // Helper: In-page anchor navigation to bypass Bright Data Scraping Browser CDP navigate_domains_limit
@@ -1357,6 +1378,19 @@ async function expandGplinks(shortlinkUrl, options = {}) {
         throw new Error(`Publisher redirect resulted in link-error: ${u}`);
       }
 
+      if (u !== lastKnownPageUrl) {
+        log(`[Phase 2] Page URL: ${u}`);
+        lastKnownPageUrl = u;
+        stuckIterations = 0;
+        lastTimerValue = -1;
+        await page.evaluate(() => {
+          window.__gpfVerifyClicked = false;
+          if (typeof window.playRewardedIfNeeded === 'function') {
+            window.playRewardedIfNeeded = function(cb) { if (cb) cb(); };
+          }
+        }).catch(() => {});
+      }
+
       // Check current DOM step elements with expanded selectors (5s safety timeout)
       state = await Promise.race([
         page.evaluate(() => {
@@ -1366,6 +1400,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
         const contBtn = document.querySelector('.gpf-btn--continue, .gpf-continue, button[class*="continue" i], a[class*="continue" i], [data-action="continue"], #NextBtn, .NextBtn, [id*="NextBtn" i], [class*="NextBtn" i], #GoNewxtDiv a, a.NextBtn');
         const contWrap = document.querySelector('.gpf-continue-wrap, .gpf-continue-wrapper, [class*="continue-wrap" i], #GoNewxtDiv, [id*="GoNewxt" i]');
         const info = document.querySelector('.gpf-step-info, .gpf-step, [class*="step-info" i], #StepInfo, [id*="StepInfo" i], .NextInfo');
+        const hasAdsForm = !!document.querySelector('#adsForm');
 
         // Enhanced visibility check — also check for opacity, display
         function isVisible(el) {
@@ -1385,7 +1420,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
         // Parse timer value — handles "15", "Please wait 15 seconds...", etc.
         let timerValue = -1;
         if (timer) {
-          const text = timer.innerText.trim();
+          const text = (timer.innerText || timer.textContent || '').trim();
           // Try plain number first
           const plainNum = parseInt(text, 10);
           if (!isNaN(plainNum)) {
@@ -1423,19 +1458,23 @@ async function expandGplinks(shortlinkUrl, options = {}) {
           }
         }
 
-        const isContVisible = (isVisible(contBtn) || window.__gpfVerifyClicked) &&
-          (contWrap ? (!contWrap.hidden && window.getComputedStyle(contWrap).display !== 'none') : true);
-
         // Auto-reveal verify button ONLY if timer reached 0 AND verify button has NOT yet been clicked AND continue button is not yet visible
-        if (timerValue === 0 && verifyBtn && !window.__gpfVerifyClicked && !isVisible(verifyBtn) && !isContVisible) {
+        if (timerValue === 0 && verifyBtn && !window.__gpfVerifyClicked && !isVisible(verifyBtn) && !isVisible(contBtn)) {
           verifyBtn.style.removeProperty('display');
           verifyBtn.style.setProperty('display', 'flex', 'important');
           verifyBtn.style.setProperty('visibility', 'visible', 'important');
           verifyBtn.hidden = false;
         }
 
-        // If continue/next is visible or verify already clicked, verification is complete!
-        const isVerifyVisible = !isContVisible && !window.__gpfVerifyClicked && isVisible(verifyBtn);
+        // If timer is still counting down (> 0), neither verify nor continue is ready
+        const isTimerActive = timerValue > 0;
+
+        // Verify button is ready only if countdown finished AND not yet clicked AND continue button not already visible
+        const isVerifyVisible = !isTimerActive && !window.__gpfVerifyClicked && !isVisible(contBtn) && isVisible(verifyBtn);
+
+        // Continue button is ready only if countdown finished AND verify was clicked (or verify is no longer visible) AND continue button is visible
+        const isContVisible = !isTimerActive && !isVerifyVisible && (isVisible(contBtn) || window.__gpfVerifyClicked) &&
+          (contWrap ? (!contWrap.hidden && window.getComputedStyle(contWrap).display !== 'none') : true);
 
         // Check if gpfConfig or REST API info is available for direct advance
         let hasGpfConfig = false;
@@ -1453,31 +1492,33 @@ async function expandGplinks(shortlinkUrl, options = {}) {
           }
         } catch (_) {}
 
-        // Look for gplinks return URL ONLY if all publisher steps have been completed and verified!
+        // Look for gplinks return URL ONLY if publisher does NOT use #adsForm AND all publisher steps have been completed and verified!
         let gplinksReturnUrl = null;
-        try {
-          const matchLid = document.cookie.match(/(?:^|;\s*)lid=([^;]+)/);
-          const matchPid = document.cookie.match(/(?:^|;\s*)pid=([^;]+)/);
-          const matchVid = document.cookie.match(/(?:^|;\s*)vid=([^;]+)/);
-          const matchStep = document.cookie.match(/(?:^|;\s*)step_count=([^;]+)/);
-          const matchPages = document.cookie.match(/(?:^|;\s*)pages=([^;]+)/);
-          if (matchLid && matchPid && matchVid) {
-            const stepCount = matchStep ? parseInt(matchStep[1], 10) : 0;
-            const pagesCount = matchPages ? parseInt(matchPages[1], 10) : 2;
-            // Only advance directly to GPLinks if all required steps were completed AND verify was clicked on final step
-            if (stepCount >= pagesCount && pagesCount > 0 && window.__gpfVerifyClicked) {
-              gplinksReturnUrl = `https://gplinks.co/${matchLid[1]}?pid=${matchPid[1]}&vid=${matchVid[1]}`;
+        if (!hasAdsForm) {
+          try {
+            const matchLid = document.cookie.match(/(?:^|;\s*)lid=([^;]+)/);
+            const matchPid = document.cookie.match(/(?:^|;\s*)pid=([^;]+)/);
+            const matchVid = document.cookie.match(/(?:^|;\s*)vid=([^;]+)/);
+            const matchStep = document.cookie.match(/(?:^|;\s*)step_count=([^;]+)/);
+            const matchPages = document.cookie.match(/(?:^|;\s*)pages=([^;]+)/);
+            if (matchLid && matchPid && matchVid) {
+              const stepCount = matchStep ? parseInt(matchStep[1], 10) : 0;
+              const pagesCount = matchPages ? parseInt(matchPages[1], 10) : 2;
+              if (stepCount >= pagesCount && pagesCount > 0 && window.__gpfVerifyClicked) {
+                gplinksReturnUrl = `https://gplinks.co/${matchLid[1]}?pid=${matchPid[1]}&vid=${matchVid[1]}`;
+              }
             }
-          }
-        } catch (_) {}
+          } catch (_) {}
+        }
 
         return {
           stepText: info ? info.innerText.trim() : null,
-          timerText: timer ? timer.innerText.trim() : null,
+          timerText: timer ? (timer.innerText || timer.textContent || '').trim() : null,
           timerValue,
           isVerifyVisible,
           isContVisible,
           hasGpfConfig,
+          hasAdsForm,
           gpfRestBase,
           gpfNonce,
           gplinksReturnUrl,
@@ -1496,16 +1537,16 @@ async function expandGplinks(shortlinkUrl, options = {}) {
           break;
         }
 
-        // If a gplinks return URL is directly available in the page, navigate to it
-        if (state.gplinksReturnUrl) {
+        // If a gplinks return URL is directly available in the page (non-adsForm only)
+        if (state.gplinksReturnUrl && !state.hasAdsForm) {
           log('Found gplinks return URL in page DOM/cookies:', state.gplinksReturnUrl);
           await domNavigate(state.gplinksReturnUrl, 20000);
           await new Promise(r => setTimeout(r, 2000));
           continue;
         }
 
-        // Also check browser cookies if stuck for more than 6 iterations
-        if (stuckIterations > 6) {
+        // Also check browser cookies if stuck for more than 6 iterations (non-adsForm only)
+        if (stuckIterations > 6 && !state.hasAdsForm) {
           try {
             const pageCookies = await page.cookies();
             const cLid = pageCookies.find(c => c.name === 'lid')?.value;
@@ -1543,145 +1584,74 @@ async function expandGplinks(shortlinkUrl, options = {}) {
           if (now - lastContinueClickTime > 2000) {
             lastContinueClickTime = now;
             log(`[${state.stepText || 'Flow'}] Verification complete! Clicking CONTINUE / NEXT button...`);
-            // Scroll into view
-            await page.evaluate(() => {
-              const btn = document.querySelector('#NextBtn, .NextBtn, #GoNewxtDiv a, a.NextBtn, .gpf-btn--continue, .gpf-continue, button[class*="continue" i], a[class*="continue" i], [data-action="continue"]');
-              if (btn) btn.scrollIntoView({ behavior: 'instant', block: 'center' });
-              // Ensure any wrapper link navigates in current tab
-              const a = document.querySelector('.gpf-continue-wrap a, [class*="continue-wrap" i] a, #GoNewxtDiv a');
-              if (a) {
-                a.removeAttribute('target');
-                a.target = '_self';
-              }
-              if (typeof window.playRewardedIfNeeded === 'function') {
-                window.playRewardedIfNeeded = function(cb) { if (cb) cb(); };
-              }
-            }).catch(() => {});
-            await new Promise(r => setTimeout(r, 300));
-
-            const preClickUrl = state.url;
-
-            // 1. Extract target navigation information BEFORE triggering any clicks/submits
-            const targetInfo = await page.evaluate(() => {
-              const getCookie = (n) => {
-                const m = document.cookie.match(new RegExp('(?:^|;\\s*)' + n + '=([^;]+)'));
-                return m ? decodeURIComponent(m[1]) : '';
-              };
-              const lid = getCookie('lid');
-              const pid = getCookie('pid');
-              const vid = getCookie('vid');
-              const pages = parseInt(getCookie('pages') || '2', 10);
-              const stepCount = parseInt(getCookie('step_count') || '0', 10);
-              const nextStep = stepCount + 1;
-              const ready = nextStep >= pages;
-              const targetFinal = (lid && pid && vid) ? `https://gplinks.co/${lid}?pid=${pid}&vid=${vid}` : '';
-
-              let nextTgt = '';
-              if (ready) {
-                nextTgt = targetFinal;
-              } else {
-                const curClean = window.location.href.replace(/#.*$/, '').replace(/\/$/, '');
-                if (Array.isArray(window.postsArray) && window.postsArray.length > 0) {
-                  const candidate = window.postsArray.find(p => p && p.replace(/#.*$/, '').replace(/\/$/, '') !== curClean);
-                  if (candidate) nextTgt = candidate;
-                }
-                if (!nextTgt && window.randPost && window.randPost.replace(/#.*$/, '').replace(/\/$/, '') !== curClean) {
-                  nextTgt = window.randPost;
-                }
-                if (!nextTgt) {
-                  const articleLinks = Array.from(document.querySelectorAll('article a[href], h2.entry-title a[href], .entry-title a[href]'));
-                  for (const a of articleLinks) {
-                    if (a.href && !a.href.includes('/category/') && !a.href.includes('/author/') && a.href.replace(/\/$/, '') !== curClean) {
-                      nextTgt = a.href;
-                      break;
-                    }
-                  }
-                }
-              }
-              return { nextTgt, nextStep, ready, lid, pid, vid, pages, stepCount };
-            }).catch(() => null);
-
-            // 2. Submit #adsForm if present (records step on publisher server & triggers HTTP 302 redirect)
+            
             const preNavUrl = page.url();
-            const formSubmission = await page.evaluate(() => {
+            const navPromise = page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 25000 }).catch(e => {
+              if (options.debug) log('[Nav] waitForNavigation notice:', e.message);
+            });
+
+            // Trigger natural click on Continue/Next button (which submits #adsForm naturally via publisher script)
+            const clickInfo = await page.evaluate(() => {
               if (typeof window.playRewardedIfNeeded === 'function') {
                 window.playRewardedIfNeeded = function(cb) { if (cb) cb(); };
               }
-              const form = document.querySelector('#adsForm');
-              if (form) {
-                const getCookie = (n) => {
-                  const m = document.cookie.match(new RegExp('(?:^|;\\s*)' + n + '=([^;]+)'));
-                  return m ? decodeURIComponent(m[1]) : '';
-                };
-                const stepCount = parseInt(getCookie('step_count') || '0', 10);
-                const nextStep = stepCount + 1;
-                const pages = parseInt(getCookie('pages') || '3', 10);
-                const vid = getCookie('vid');
-                const pid = getCookie('pid');
-                const lid = getCookie('lid');
-                const ready = nextStep >= pages;
-                let nextTgt = '';
-                if (ready) {
-                  nextTgt = (lid && pid && vid) ? `https://gplinks.co/${lid}?pid=${pid}&vid=${vid}` : '';
-                } else {
-                  const curClean = window.location.href.replace(/#.*$/, '').replace(/\/$/, '');
-                  if (Array.isArray(window.postsArray) && window.postsArray.length > 0) {
-                    const candidate = window.postsArray.find(p => p && p.replace(/#.*$/, '').replace(/\/$/, '') !== curClean);
-                    if (candidate) nextTgt = candidate;
-                  }
-                  if (!nextTgt && window.randPost && window.randPost.replace(/#.*$/, '').replace(/\/$/, '') !== curClean) {
-                    nextTgt = window.randPost;
-                  }
-                  if (!nextTgt) {
-                    const articleLinks = Array.from(document.querySelectorAll('article a[href], h2.entry-title a[href], .entry-title a[href]'));
-                    for (const a of articleLinks) {
-                      if (a.href && !a.href.includes('/category/') && !a.href.includes('/author/') && a.href.replace(/\/$/, '') !== curClean) {
-                        nextTgt = a.href;
-                        break;
-                      }
-                    }
-                  }
-                }
-
-                // Populate form fields
-                if (form.step_id) form.step_id.value = nextStep;
-                if (form.ad_impressions) form.ad_impressions.value = Math.max(1, parseInt(getCookie('imps') || '1', 10));
-                if (form.visitor_id) form.visitor_id.value = vid;
-                if (form.next_target) form.next_target.value = nextTgt;
-
-                // Sync cookies
-                document.cookie = `step_count=${nextStep}; path=/; max-age=600`;
-                document.cookie = `imps=1; path=/; max-age=600`;
-
-                // Submit form to record step on publisher server and trigger 302 redirect
-                HTMLFormElement.prototype.submit.call(form);
-                return { submitted: true, nextStep, pages, ready, nextTgt };
-              }
-
-              // Non-form publisher flow: trigger continue button click
-              const btn = document.querySelector('#NextBtn, .NextBtn, .gpf-btn--continue, .gpf-continue, [data-action="continue"]');
+              const btn = document.querySelector('#NextBtn, .NextBtn, #GoNewxtDiv a, a.NextBtn, .gpf-btn--continue, .gpf-continue, button[class*="continue" i], a[class*="continue" i], [data-action="continue"]');
+              let clicked = false;
               if (btn) {
-                try { btn.click(); } catch (_) {}
+                try { btn.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
+                const a = btn.closest('a') || (btn.tagName.toLowerCase() === 'a' ? btn : null);
+                if (a) {
+                  a.removeAttribute('target');
+                  a.target = '_self';
+                }
+                try {
+                  btn.click();
+                  clicked = true;
+                } catch (_) {}
+                if (typeof window.$ !== 'undefined') {
+                  try {
+                    window.$(btn).trigger('click');
+                    clicked = true;
+                  } catch (_) {}
+                }
               }
-              return { submitted: false };
-            }).catch(() => ({ submitted: false }));
 
-            if (formSubmission && formSubmission.submitted) {
-              log(`[Flow] Submitted #adsForm for step ${formSubmission.nextStep}/${formSubmission.pages} (ready=${formSubmission.ready}), waiting for publisher 302 redirect...`);
-              await page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => {});
-              await new Promise(r => setTimeout(r, 2000));
-
-              // Safety check: if page URL didn't change after form submit, use domNavigate as fallback
-              const postNavUrl = page.url();
-              if (postNavUrl === preNavUrl && formSubmission.nextTgt) {
-                log('[Flow] URL unchanged after form submit, using domNavigate fallback to:', formSubmission.nextTgt);
-                await domNavigate(formSubmission.nextTgt, 25000);
+              // If #adsForm exists and button click didn't trigger submit handler, trigger jQuery submit
+              const form = document.querySelector('#adsForm');
+              if (form && typeof window.$ !== 'undefined') {
+                try {
+                  window.$(form).trigger('submit');
+                  clicked = true;
+                } catch (_) {}
               }
-            } else if (targetInfo && targetInfo.nextTgt) {
-              log(`[Flow] Advancing to ${targetInfo.ready ? 'GPLinks Phase 3' : 'next publisher article'} (step ${targetInfo.nextStep}/${targetInfo.pages}):`, targetInfo.nextTgt);
-              await domNavigate(targetInfo.nextTgt, 25000);
-            } else {
-              await new Promise(r => setTimeout(r, 3000));
+
+              return { clicked, hasAdsForm: !!form };
+            }).catch(() => ({ clicked: false, hasAdsForm: false }));
+
+            log(`[Flow] Triggered CONTINUE click (clicked=${clickInfo.clicked}, hasAdsForm=${clickInfo.hasAdsForm}), waiting for navigation...`);
+            await navPromise;
+            await new Promise(r => setTimeout(r, 2000));
+
+            const postNavUrl = page.url();
+            if (postNavUrl !== preNavUrl) {
+              log(`[Flow] Successfully navigated to: ${postNavUrl}`);
+              stuckIterations = 0;
+              continue;
+            }
+
+            // If URL unchanged and publisher has no #adsForm (e.g. non-form WordPress flow), fallback to target URL
+            if (!clickInfo.hasAdsForm) {
+              const targetUrl = await page.evaluate(() => {
+                if (Array.isArray(window.postsArray) && window.postsArray.length > 0) {
+                  const cur = window.location.href.replace(/#.*$/, '').replace(/\/$/, '');
+                  return window.postsArray.find(p => p && p.replace(/#.*$/, '').replace(/\/$/, '') !== cur) || null;
+                }
+                return window.randPost || null;
+              }).catch(() => null);
+              if (targetUrl) {
+                log('[Flow] Non-form flow URL unchanged, navigating to next target:', targetUrl);
+                await domNavigate(targetUrl, 25000);
+              }
             }
 
             stuckIterations = 0;
@@ -1702,39 +1672,24 @@ async function expandGplinks(shortlinkUrl, options = {}) {
             }).catch(() => {});
             await new Promise(r => setTimeout(r, 300));
 
-            // Prefer in-DOM click to prevent CDP physical coordinates from hitting ad overlays
-            const domClicked = await page.evaluate(() => {
+            // Prefer in-DOM click to trigger event handlers properly
+            await page.evaluate(() => {
               const btn = document.querySelector('#VerifyBtn, .VerifyBtn, button[id*="Verify" i], .gpf-btn--verify, .gpf-verify, button[class*="verify" i], a[class*="verify" i], [data-action="verify"]');
               if (btn) {
                 try {
                   btn.click();
                   btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-                  return true;
+                  if (typeof window.$ !== 'undefined') window.$(btn).trigger('click');
                 } catch (_) {}
               }
-              return false;
-            }).catch(() => false);
-
-            if (!domClicked) {
-              try {
-                const verifySelector = await page.evaluate(() => {
-                  const selectors = ['#VerifyBtn', '.VerifyBtn', 'button[id*="Verify" i]', '.gpf-btn--verify', '.gpf-verify', 'button[class*="verify" i]', 'a[class*="verify" i]', '[data-action="verify"]'];
-                  for (const s of selectors) {
-                    const el = document.querySelector(s);
-                    if (el && window.getComputedStyle(el).display !== 'none') return s;
-                  }
-                  return '#VerifyBtn';
-                }).catch(() => '#VerifyBtn');
-                const clicked = await humanClick(page, verifySelector);
-                if (!clicked) {
-                  await page.click(verifySelector).catch(() => {});
-                }
-              } catch (_) {}
-            }
+            }).catch(() => {});
 
             // Immediately mark verify clicked in page context, hide verifyBtn with !important, and reveal continue wrap & button
             await page.evaluate(() => {
               window.__gpfVerifyClicked = true;
+              if (typeof window.playRewardedIfNeeded === 'function') {
+                window.playRewardedIfNeeded = function(cb) { if (cb) cb(); };
+              }
               const vBtn = document.querySelector('#VerifyBtn, .VerifyBtn, button[id*="Verify" i], .gpf-btn--verify, .gpf-verify');
               if (vBtn) {
                 vBtn.style.removeProperty('display');
@@ -1754,10 +1709,6 @@ async function expandGplinks(shortlinkUrl, options = {}) {
                 contBtn.style.setProperty('display', 'inline-block', 'important');
                 contBtn.style.setProperty('visibility', 'visible', 'important');
                 contBtn.hidden = false;
-              }
-              // Also ensure playRewardedIfNeeded won't block NextBtn
-              if (typeof window.playRewardedIfNeeded === 'function') {
-                window.playRewardedIfNeeded = function(cb) { if (cb) cb(); };
               }
             }).catch(() => {});
 
@@ -1851,7 +1802,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
               continue;
             }
           } else {
-            // For custom publisher blogs (e.g. skrresults.com), try browser cookies direct advance
+            // For custom publisher blogs without #adsForm, try browser cookies direct advance
             try {
               const pageCookies = await page.cookies();
               const cLid = pageCookies.find(c => c.name === 'lid')?.value;
@@ -1860,12 +1811,27 @@ async function expandGplinks(shortlinkUrl, options = {}) {
               if (cLid && cPid && cVid) {
                 const cStep = parseInt(pageCookies.find(c => c.name === 'step_count')?.value || '0', 10);
                 const cPages = parseInt(pageCookies.find(c => c.name === 'pages')?.value || '2', 10);
-                if (cStep >= cPages && cPages > 0) {
+                if (cStep >= cPages && cPages > 0 && !state?.hasAdsForm) {
                   const directUrl = `https://gplinks.co/${cLid}?pid=${cPid}&vid=${cVid}`;
                   log('All steps completed! Advancing directly to GPLinks Phase 3 via cookies:', directUrl);
                   await domNavigate(directUrl, 25000);
                   stuckIterations = 0;
                   continue;
+                } else if (state?.hasAdsForm) {
+                  // For #adsForm publishers, re-trigger click on Verify or Next button
+                  log('Stuck on #adsForm publisher step, re-triggering button click / submit...');
+                  await page.evaluate(() => {
+                    const vBtn = document.querySelector('#VerifyBtn, .VerifyBtn');
+                    if (vBtn && window.getComputedStyle(vBtn).display !== 'none') {
+                      vBtn.click();
+                      return;
+                    }
+                    const nBtn = document.querySelector('#NextBtn, .NextBtn');
+                    if (nBtn) {
+                      nBtn.click();
+                      if (typeof window.$ !== 'undefined') window.$(nBtn).trigger('click');
+                    }
+                  }).catch(() => {});
                 } else {
                   // Stuck on an intermediate step: navigate to the next article
                   log(`Stuck on step ${cStep} of ${cPages}, finding next article to advance...`);
@@ -2214,6 +2180,9 @@ async function expandGplinks(shortlinkUrl, options = {}) {
       };
     }).catch(() => {});
 
+    let lastTurnstileClickTime = 0;
+    let turnstileClickAttempts = 0;
+
     while (Date.now() - phase3Start < phase3MaxWaitMs) {
       if (capturedDestinationUrl) {
         destinationUrl = capturedDestinationUrl;
@@ -2251,14 +2220,26 @@ async function expandGplinks(shortlinkUrl, options = {}) {
           const match = body.match(/https?:\/\/[^\s]+/);
           return match ? match[0] : null;
         }).catch(() => null);
-        if (extracted) {
+        if (extracted && isFinalUrl(extracted)) {
           destinationUrl = extracted;
           break;
         }
       }
 
       const info = await page.evaluate(() => {
-        const inp = document.querySelector('input[name="cf-turnstile-response"], [name*="turnstile"], [name="g-recaptcha-response"]');
+        let inp = document.querySelector('input[name="cf-turnstile-response"], textarea[name="cf-turnstile-response"], [name*="turnstile"], [name="g-recaptcha-response"], [id*="_response"]');
+        let tokenVal = inp && inp.value ? inp.value : '';
+        if ((!tokenVal || tokenVal.length < 10) && typeof window.turnstile !== 'undefined') {
+          try {
+            if (typeof window.turnstile.getResponse === 'function') {
+              const apiToken = window.turnstile.getResponse();
+              if (apiToken && apiToken.length > 10) {
+                if (inp) inp.value = apiToken;
+                tokenVal = apiToken;
+              }
+            }
+          } catch (_) {}
+        }
         const timer = document.querySelector('#timer, .timer');
         const btn = document.querySelector('a.get-link, #captchaButton');
         const form = document.querySelector('#go-link');
@@ -2266,7 +2247,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
 
         return {
           url: window.location.href,
-          tokenLen: inp && inp.value ? inp.value.length : 0,
+          tokenLen: tokenVal.length,
           timerText: timer ? timer.innerText.trim() : null,
           btnText: btn ? btn.innerText.trim() : null,
           btnDisabled: btn ? (btn.classList.contains('disabled') || btn.hasAttribute('disabled')) : null,
@@ -2289,11 +2270,12 @@ async function expandGplinks(shortlinkUrl, options = {}) {
         }
 
         // If Turnstile is still pending, attempt solving / clicking
-        // (In Scraping Browser mode, give cloud solver first 10s, then attempt gentle fallback clicks)
         const elapsedP3 = Date.now() - phase3Start;
         if (info.tokenLen === 0) {
-          const shouldAttemptClick = !isScrapingBrowser ? (elapsedP3 > 5000) : (elapsedP3 > 10000);
-          if (shouldAttemptClick && (elapsedP3 % 4000 < 1500)) {
+          const canClick = (Date.now() - lastTurnstileClickTime > 7000) && (turnstileClickAttempts < 8);
+          if (canClick && elapsedP3 > 4000) {
+            lastTurnstileClickTime = Date.now();
+            turnstileClickAttempts++;
             // Strategy 1: Click the Turnstile widget container directly via CDP (bounding box)
             try {
               const turnstileBox = await page.evaluate(() => {
@@ -2305,6 +2287,7 @@ async function expandGplinks(shortlinkUrl, options = {}) {
                 for (const sel of selectors) {
                   const el = document.querySelector(sel);
                   if (el) {
+                    try { el.scrollIntoView({ behavior: 'auto', block: 'center' }); } catch (_) {}
                     const rect = el.getBoundingClientRect();
                     if (rect.width > 0 && rect.height > 0) {
                       return {
@@ -2316,6 +2299,24 @@ async function expandGplinks(shortlinkUrl, options = {}) {
                       };
                     }
                   }
+                }
+                // Div width heuristic (300px box)
+                const allDivs = document.querySelectorAll('div');
+                for (const item of allDivs) {
+                  try {
+                    const rect = item.getBoundingClientRect();
+                    if (rect.width >= 280 && rect.width <= 320 && rect.height >= 40 && rect.height <= 95) {
+                      try { item.scrollIntoView({ behavior: 'auto', block: 'center' }); } catch (_) {}
+                      const rect2 = item.getBoundingClientRect();
+                      return {
+                        x: rect2.x + 30,
+                        y: rect2.y + rect2.height / 2,
+                        w: rect2.width,
+                        h: rect2.height,
+                        sel: 'turnstile-container-div'
+                      };
+                    }
+                  } catch (_) {}
                 }
                 return null;
               }).catch(() => null);
@@ -2350,51 +2351,18 @@ async function expandGplinks(shortlinkUrl, options = {}) {
           }
         }
 
-        // If Turnstile solved but button is still disabled, try direct AJAX form submission
-        if (info.tokenLen > 50 && info.btnDisabled !== false) {
-          log(`Turnstile solved (tokenLen=${info.tokenLen}) but button still disabled. Trying direct AJAX submission...`);
-          const ajaxResult = await page.evaluate(async () => {
-            try {
-              const form = document.querySelector('#go-link');
-              if (!form) return { error: 'No #go-link form' };
-              const token = (form && form.querySelector('input[name="_token"]')) || document.querySelector('input[name="_token"]');
-              const cfToken = (form && form.querySelector('input[name="cf-turnstile-response"]')) || document.querySelector('input[name="cf-turnstile-response"], [name*="turnstile"]');
-              if (!token || !cfToken || !cfToken.value) return { error: 'Missing tokens' };
-              const formData = new URLSearchParams();
-              formData.append('_token', token.value);
-              formData.append('cf-turnstile-response', cfToken.value);
-              const action = form.action || (window.location.origin + '/links/go');
-              const res = await fetch(action, {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-                  'X-Requested-With': 'XMLHttpRequest'
-                },
-                credentials: 'same-origin',
-                body: formData.toString()
-              });
-              return await res.json();
-            } catch (e) { return { error: e.message }; }
-          }).catch(() => ({ error: 'evaluate failed' }));
-          log('Direct AJAX result:', JSON.stringify(ajaxResult));
-          if (ajaxResult && ajaxResult.url && ajaxResult.status === 'success') {
-            capturedDestinationUrl = ajaxResult.url;
-            log('Captured destination from direct AJAX:', ajaxResult.url);
-          }
-        }
+        // When Turnstile is solved (tokenLen > 50)
+        if (info.tokenLen > 50) {
+          log(`Turnstile solved! (tokenLen=${info.tokenLen}, btnDisabled=${info.btnDisabled}). Advancing to form submission...`);
 
-        // Fast-fail only if Scraping Browser exceeded 45s without acquiring a Turnstile token
-        if (isScrapingBrowser && elapsedP3 > 45000 && info.tokenLen === 0) {
-          throw new Error(`Turnstile solver timed out (no token after 45s) — rotating session`);
-        }
-
-        // When Turnstile is solved (tokenLen > 50) and button is enabled (btnDisabled === false)
-        if (info.tokenLen > 50 && info.btnDisabled === false) {
-          log('Turnstile solved and Get Link button enabled! Submitting with human click...');
-          await humanClick(page, 'a.get-link, #captchaButton').catch(() => {});
+          // 1. Strip disabled state and click button via DOM & human click
           await page.evaluate(() => {
-            const btn = document.querySelector('a.get-link, #captchaButton');
-            if (btn) btn.click();
+            const btn = document.querySelector('a.get-link, #captchaButton, button.get-link');
+            if (btn) {
+              btn.classList.remove('disabled');
+              btn.removeAttribute('disabled');
+              btn.click();
+            }
             const form = document.querySelector('#go-link');
             if (form) {
               form.classList.add('go-link');
@@ -2402,7 +2370,41 @@ async function expandGplinks(shortlinkUrl, options = {}) {
             }
           }).catch(() => {});
 
-          await new Promise(r => setTimeout(r, 4000));
+          await humanClick(page, 'a.get-link, #captchaButton').catch(() => {});
+
+          // 2. Direct AJAX submission fallback using authentic form data
+          if (!capturedDestinationUrl) {
+            const ajaxResult = await page.evaluate(async () => {
+              try {
+                const form = document.querySelector('#go-link');
+                if (!form) return { error: 'No #go-link form' };
+                const cfInp = document.querySelector('textarea[name="cf-turnstile-response"], input[name="cf-turnstile-response"], [name*="turnstile"]');
+                const cfVal = (cfInp && cfInp.value) ? cfInp.value : '';
+                const fd = new FormData(form);
+                if (cfVal && !fd.get('cf-turnstile-response')) {
+                  fd.append('cf-turnstile-response', cfVal);
+                }
+                const action = form.action || (window.location.origin + '/links/go');
+                const res = await fetch(action, {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+                    'X-Requested-With': 'XMLHttpRequest'
+                  },
+                  credentials: 'same-origin',
+                  body: new URLSearchParams(fd).toString()
+                });
+                return await res.json();
+              } catch (e) { return { error: e.message }; }
+            }).catch(() => ({ error: 'evaluate failed' }));
+            log('Direct AJAX result:', JSON.stringify(ajaxResult));
+            if (ajaxResult && ajaxResult.url && ajaxResult.status === 'success') {
+              capturedDestinationUrl = ajaxResult.url;
+              log('Captured destination from direct AJAX:', ajaxResult.url);
+            }
+          }
+
+          await new Promise(r => setTimeout(r, 3000));
 
           // Check AJAX-captured destination first (the /links/go response handler)
           if (capturedDestinationUrl) {
@@ -2422,6 +2424,12 @@ async function expandGplinks(shortlinkUrl, options = {}) {
             destinationUrl = afterClick;
             break;
           }
+        }
+
+        // Fast-fail if Turnstile has not acquired a token after timeout in Phase 3
+        const p3TurnstileTimeout = isScrapingBrowser ? 45000 : 75000;
+        if (elapsedP3 > p3TurnstileTimeout && info.tokenLen === 0) {
+          throw new Error(`Turnstile solver timed out on GPLinks Phase 3 (no token after ${(p3TurnstileTimeout / 1000).toFixed(0)}s) — rotating IP`);
         }
       }
 

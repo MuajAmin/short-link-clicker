@@ -62,19 +62,42 @@ function getExecutionModeDisplay(data = {}, proxyInfo = {}) {
   const isBrowserApi =
     data.mode === 'browser_api' ||
     data.mode === 'scraping_browser' ||
-    (proxyInfo && (proxyInfo.mode === 'scraping_browser' || proxyInfo.engine === 'Browser API' || proxyInfo.ip === 'ScrapingBrowser')) ||
-    (data.link && (data.link.includes('ouo.io') || data.link.includes('ouo.press')));
+    data.slotMode === 'scraping_browser' ||
+    (proxyInfo && (proxyInfo.mode === 'scraping_browser' || proxyInfo.engine === 'Browser API' || proxyInfo.ip === 'ScrapingBrowser' || proxyInfo.ip === 'Scraping Browser Cloud')) ||
+    (data.engine === 'scraping_browser');
+
+  const engineKey = data.engine || proxyInfo?.engineKey || (isBrowserApi ? 'scraping_browser' : (proxyInfo?.source && proxyInfo.source.includes('RainProxy') ? (proxyInfo.source.includes('Worldwide') ? 'rainproxy_worldwide' : 'rainproxy') : 'bright_isp'));
+  const engineInfo = data.engineInfo || providerManager.getEngineInfo(engineKey);
+
+  let modeText;
+  if (isBrowserApi) {
+    modeText = '☁️ Cloud Browser API';
+  } else if (engineKey === 'rainproxy_worldwide' || (proxyInfo?.source && proxyInfo.source.includes('Worldwide'))) {
+    modeText = '🌍 RainProxy Worldwide (Local Chrome)';
+  } else if (engineKey === 'rainproxy' || (proxyInfo?.source && proxyInfo.source.includes('RainProxy')) || proxyInfo?.engine === 'RainProxy') {
+    modeText = '🌈 RainProxy US (Local Chrome)';
+  } else if (engineKey === 'bright_isp' || (proxyInfo?.source && proxyInfo.source.includes('Bright Data ISP')) || (proxyInfo?.isp && proxyInfo.isp.includes('Bright Data ISP')) || proxyInfo?.engine === 'Bright ISP') {
+    modeText = '⚡ Bright Data ISP (Local Chrome)';
+  } else if (engineKey === 'local' || (proxyInfo?.source && proxyInfo.source.includes('Local Proxy')) || proxyInfo?.engine === 'Local Proxy') {
+    modeText = '🖥️ Local Proxy (proxies.txt)';
+  } else if (engineKey === 'direct' || (proxyInfo?.source && proxyInfo.source.includes('Direct')) || proxyInfo?.engine === 'Direct') {
+    modeText = '🌐 Direct Connection (No Proxy)';
+  } else {
+    modeText = `${engineInfo.icon} ${engineInfo.shortLabel} (Local Chrome)`;
+  }
 
   const account = (proxyInfo && (proxyInfo.accountName || (proxyInfo.accountId ? `Account #${proxyInfo.accountId}` : ''))) ||
                   data.account || '';
 
-  const modeText = isBrowserApi ? '☁️ Browser API' : '🖥️ Proxy';
   return {
     modeText,
     isBrowserApi,
+    engine: engineKey,
+    engineInfo,
     account: account.replace(/^Account\s*/i, 'Account ')
   };
 }
+
 
 function getProgressBar(percentage, length = 15) {
   const filled = Math.max(0, Math.min(length, Math.round((percentage / 100) * length)));
@@ -256,6 +279,14 @@ class TelegramBot {
       ? '⚡ Dual Hybrid'
       : (browserMode === 'local' ? '🖥️ Local Proxy' : '☁️ Cloud API');
 
+    const activeProviders = Object.values(providerManager.getAllProviders())
+      .filter(p => p.enabled)
+      .map(p => {
+        const eng = providerManager.getEngineInfo(p.engine);
+        return `${p.name}: ${eng.icon} ${eng.shortLabel}`;
+      });
+    const routingSummary = activeProviders.length > 0 ? ` (${activeProviders.join(' • ')})` : '';
+
     return `\
 🤖 <b>AutoClicker Pro</b> • <i>Control Center</i>
 ━━━━━━━━━━━━━━━━━━━━
@@ -267,7 +298,7 @@ ${stateIcon} <b>Status:</b> <code>${state}</code>  •  ⏱️ <code>${uptime}</
 ├ ❌ <b>Failed:</b> <code>${formatNumber(s ? s.failures : 0)}</code>
 ├ 🎯 <b>Total:</b> <code>${formatNumber(totalClicks)} clicks</code>
 ├ ⚡ <b>Workers:</b> <code>${concurrency} slots</code>
-└ 🌐 <b>Engine:</b> <code>${modeLabel}</code>
+└ 🌐 <b>Engine:</b> <code>${modeLabel}</code>${routingSummary}
 
 <i>Select an option below to manage:</i>`;
   }
@@ -372,9 +403,18 @@ ${topCountries || '  <i>No traffic recorded yet</i>'}
       stateEmoji = '⏸️';
     }
 
-    const currentLink = cs.link
-      ? `<code>${cs.link}</code>`
-      : '<i>None</i>';
+    const browserMode = (process.env.BROWSER_MODE || 'scraping_browser').toLowerCase();
+    const modeLabel = browserMode === 'dual'
+      ? '⚡ Dual Hybrid Engine'
+      : (browserMode === 'local' ? '🖥️ Local Chromium (ISP Proxy)' : '☁️ Cloud Browser API (Scraping Browser)');
+
+    // Active provider routing list
+    const allProviders = providerManager.getAllProviders();
+    const providerRoutingLines = Object.values(allProviders).map(p => {
+      const eng = providerManager.getEngineInfo(p.engine);
+      const statusDot = p.enabled ? '🟢' : '🔴';
+      return `├ ${statusDot} <b>${p.name}:</b> ${eng.icon} <code>${eng.shortLabel}</code>`;
+    }).join('\n');
 
     const rate = s.totalAttempts > 0
       ? ((s.successes / s.totalAttempts) * 100).toFixed(1)
@@ -400,16 +440,49 @@ ${topCountries || '  <i>No traffic recorded yet</i>'}
           slotEmoji = '⚪';
           slotStateDesc = 'Idle';
         }
-        const modeTag = slot.mode === 'local' ? ' [🖥️ Proxy]' : (slot.mode === 'scraping_browser' ? ' [☁️ SBR]' : '');
-        const shortLink = slot.link ? (slot.link.length > 30 ? slot.link.slice(0, 27) + '...' : slot.link) : 'None';
-        return `<b>Slot #${slot.id}</b> ${slotEmoji} <code>${slotStateDesc}</code>${modeTag}\n└ <code>${shortLink}</code>`;
+
+        // Determine descriptive engine badge
+        let engineTag = '';
+        if (slot.engineLabel) {
+          engineTag = ` [${slot.engineIcon || '⚙️'} ${slot.engineLabel}]`;
+        } else if (slot.mode) {
+          engineTag = slot.mode === 'local' ? ' [🖥️ Proxy]' : (slot.mode === 'scraping_browser' ? ' [☁️ SBR]' : '');
+        } else {
+          // Preview engine based on global mode / slot ID
+          if (browserMode === 'local') engineTag = ' [⚡ Bright ISP]';
+          else if (browserMode === 'scraping_browser') engineTag = ' [☁️ SBR]';
+          else if (browserMode === 'dual') engineTag = (slot.id % 2 === 1) ? ' [☁️ SBR]' : ' [⚡ Bright ISP]';
+        }
+
+        const shortLink = slot.link ? (slot.link.length > 30 ? slot.link.slice(0, 27) + '...' : slot.link) : 'Waiting for next link';
+        return `<b>Slot #${slot.id}</b> ${slotEmoji} <code>${slotStateDesc}</code>${engineTag}\n└ <code>${shortLink}</code>`;
       }).join('\n\n') + '\n';
+    }
+
+    // Last click summary section
+    let lastClickSection = '';
+    if (s.lastClick) {
+      const lc = s.lastClick;
+      const lcIcon = lc.success ? '✅' : '❌';
+      const lcEngine = lc.modeDescription || (lc.engineLabel ? `[${lc.engineLabel}]` : (lc.mode || 'N/A'));
+      const lcIp = lc.ip && lc.ip !== 'Pending...' ? lc.ip : 'Auto';
+      const lcCountry = lc.country ? `${getCountryFlag(lc.country)} ${lc.country}` : 'ANY';
+      const lcAcc = lc.account ? ` (${lc.account})` : '';
+      const lcShortLink = lc.link ? (lc.link.length > 28 ? lc.link.slice(0, 25) + '...' : lc.link) : 'N/A';
+      lastClickSection = `\n🔍 <b>Last Click (#${lc.attempt}):</b> ${lcIcon} <code>${(lc.durationMs / 1000).toFixed(1)}s</code>\n` +
+        `├ ⚙️ <b>Mode:</b> <b>${lcEngine}</b>${lcAcc}\n` +
+        `├ 🌍 <b>IP:</b> <code>${lcIp}</code> (${lcCountry})\n` +
+        `└ 📎 <b>Link:</b> <code>${lcShortLink}</code>\n`;
     }
 
     return `\
 🟢 <b>Live Worker Status</b>
 ━━━━━━━━━━━━━━━━━━━━
-${slotsSection}
+
+🌐 <b>Global Mode:</b> <code>${modeLabel}</code>
+🔀 <b>Provider Routing:</b>
+${providerRoutingLines}
+${slotsSection}${lastClickSection}
 ${stateEmoji} <b>Global State:</b> <code>${stateDesc}</code>
 🔄 <b>Cycle:</b> <code>#${cs.cycle || 1}</code>  •  📎 <b>Progress:</b> <code>${cs.linkIndex || 0} / ${cs.totalLinks || 0}</code>
 
@@ -915,9 +988,11 @@ ${eng.icon} <b>${eng.name}</b>
     const lc = s.lastClick;
     const statusIcon = lc.success ? '✅' : '❌';
     const statusText = lc.success ? 'SUCCESS' : 'FAILED';
-    const modeTag = lc.mode ? (lc.mode.includes('Browser') ? '☁️ Browser API' : '🖥️ Proxy') : 'Auto';
+    const modeTag = lc.modeDescription || (lc.engineLabel ? `[${lc.engineLabel}]` : (lc.mode ? (lc.mode.includes('Browser') ? '☁️ Cloud Browser API' : '🖥️ Proxy') : 'Auto'));
     const accTag = lc.account ? `\n├ 👤 Account: <b>${lc.account}</b>` : '';
     const time = lc.timestamp ? new Date(lc.timestamp).toLocaleString() : 'N/A';
+
+    const bwVal = (lc.bandwidthKB !== undefined && lc.bandwidthKB !== null && lc.bandwidthKB > 0) ? `\n├ 📦 Bandwidth: <code>${lc.bandwidthKB} KB</code>` : '';
 
     return `\
 🔍 <b>Last Click Inspection</b>
@@ -936,7 +1011,7 @@ ${statusIcon} <b>Status:</b> <code>${statusText}</code>  •  <b>Attempt:</b> <c
 ├ 🏢 ISP: ${lc.isp}
 ├ 📍 Country: ${getCountryDisplay(lc.country)}
 ├ ⚙️ Mode: <b>${modeTag}</b>${accTag}
-├ ⏱️ Duration: <code>${(lc.durationMs / 1000).toFixed(1)}s</code>
+├ ⏱️ Duration: <code>${(lc.durationMs / 1000).toFixed(1)}s</code>${bwVal}
 └ 🕐 Timestamp: <code>${time}</code>`;
   }
 
@@ -1245,8 +1320,14 @@ ${accountCards}
 
         case 'status':
           await this.editMessage(chatId, msgId, this.getStatusText(), [
-            [{ text: '🔄 Refresh', callback_data: 'status' }],
-            [{ text: '⏩ Skip Delay', callback_data: 'worker_skip' }],
+            [
+              { text: '🔄 Refresh', callback_data: 'status' },
+              { text: '⏩ Skip Delay', callback_data: 'worker_skip' }
+            ],
+            [
+              { text: '🌐 Change Mode', callback_data: 'browser_modes_menu' },
+              { text: '🔀 Sites & Routing', callback_data: 'provider_menu' }
+            ],
             [{ text: '« Back to Menu', callback_data: 'main_menu' }]
           ]);
           await this.answerCallback(callbackQuery.id, '🟢 Status refreshed');
@@ -1599,6 +1680,9 @@ ${accountCards}
         case 'set_mode_scraping_browser': {
           this.updateEnvVar('BROWSER_MODE', 'scraping_browser');
           process.env.BROWSER_MODE = 'scraping_browser';
+          if (this.workerControls && this.workerControls.onModeChanged) {
+            this.workerControls.onModeChanged('scraping_browser');
+          }
           await this.answerCallback(callbackQuery.id, '🌐 Switched to: ☁️ Cloud Browser API', true);
           await this.editMessage(chatId, msgId, this.getBrowserModesMenuText(), this.getBrowserModesMenuKeyboard());
           break;
@@ -1607,6 +1691,9 @@ ${accountCards}
         case 'set_mode_local': {
           this.updateEnvVar('BROWSER_MODE', 'local');
           process.env.BROWSER_MODE = 'local';
+          if (this.workerControls && this.workerControls.onModeChanged) {
+            this.workerControls.onModeChanged('local');
+          }
           await this.answerCallback(callbackQuery.id, '🌐 Switched to: 🖥️ Local Chromium', true);
           await this.editMessage(chatId, msgId, this.getBrowserModesMenuText(), this.getBrowserModesMenuKeyboard());
           break;
@@ -1615,6 +1702,9 @@ ${accountCards}
         case 'set_mode_dual': {
           this.updateEnvVar('BROWSER_MODE', 'dual');
           process.env.BROWSER_MODE = 'dual';
+          if (this.workerControls && this.workerControls.onModeChanged) {
+            this.workerControls.onModeChanged('dual');
+          }
           await this.answerCallback(callbackQuery.id, '🌐 Switched to: ⚡ Dual Hybrid Mode', true);
           await this.editMessage(chatId, msgId, this.getBrowserModesMenuText(), this.getBrowserModesMenuKeyboard());
           break;
@@ -1630,6 +1720,9 @@ ${accountCards}
           const newMode = modeCycle[current] || 'scraping_browser';
           this.updateEnvVar('BROWSER_MODE', newMode);
           process.env.BROWSER_MODE = newMode;
+          if (this.workerControls && this.workerControls.onModeChanged) {
+            this.workerControls.onModeChanged(newMode);
+          }
           const labels = {
             'scraping_browser': '☁️ Cloud API',
             'local': '🖥️ Local Chromium',
@@ -1787,7 +1880,22 @@ ${accountCards}
                 const e = JSON.parse(line);
                 const icon = e.success ? '✅' : '❌';
                 const time = new Date(e.timestamp).toLocaleTimeString();
-                logText += `${icon} ${time} | ${e.link.substring(0, 30)}... | ${(e.duration_ms / 1000).toFixed(1)}s\n`;
+                let engineTag = '';
+                if (e.engine_label) {
+                  engineTag = `[${e.engine_label}] `;
+                } else if (e.engine) {
+                  const eng = providerManager.getEngineInfo(e.engine);
+                  engineTag = `[${eng.shortLabel}] `;
+                } else if (e.mode) {
+                  engineTag = e.mode.includes('browser') ? '[☁️ SBR] ' : '[🖥️ Proxy] ';
+                } else {
+                  const provKey = providerManager.getProviderKey(e.link);
+                  const eng = providerManager.getProviderEngine(provKey);
+                  const engInfo = providerManager.getEngineInfo(eng);
+                  engineTag = `[${engInfo.shortLabel}] `;
+                }
+                const shortUrl = (e.link || '').replace(/^https?:\/\//, '').substring(0, 22);
+                logText += `${icon} ${time} | ${engineTag}<code>${shortUrl}</code> | ${(e.duration_ms / 1000).toFixed(1)}s\n`;
               } catch (_) {}
             }
             await this.editMessage(chatId, msgId, logText, [
@@ -2042,6 +2150,9 @@ The .env file will be updated automatically.</i>`,
             const newState = providerManager.toggleProvider(key);
             const p = providerManager.getProvider(key);
             const stateLabel = newState ? '🟢 ACTIVE' : '🔴 DISABLED';
+            if (this.workerControls && this.workerControls.onRoutingChanged) {
+              this.workerControls.onRoutingChanged(key, p ? p.engine : 'toggle');
+            }
             await this.answerCallback(callbackQuery.id, `${p ? p.name : key} is now ${stateLabel}!`, false);
             await this.editMessage(chatId, msgId, this.getProviderMenuText(), this.getProviderMenuKeyboard());
 
@@ -2058,6 +2169,9 @@ The .env file will be updated automatically.</i>`,
               providerManager.setProviderEngine(provKey, engId);
               const p = providerManager.getProvider(provKey);
               const eng = providerManager.getEngineInfo(engId);
+              if (this.workerControls && this.workerControls.onRoutingChanged) {
+                this.workerControls.onRoutingChanged(provKey, engId);
+              }
               await this.answerCallback(callbackQuery.id, `✅ ${p ? p.name : provKey} routed via ${eng.shortLabel}!`, true);
               await this.editMessage(chatId, msgId, this.getProviderMenuText(), this.getProviderMenuKeyboard());
             } else {
@@ -2102,8 +2216,14 @@ The .env file will be updated automatically.</i>`,
 
       case '/status':
         await this.sendMessageWithKeyboard(this.getStatusText(), [
-          [{ text: '🔄 Refresh', callback_data: 'status' }],
-          [{ text: '⏩ Skip Delay', callback_data: 'worker_skip' }],
+          [
+            { text: '🔄 Refresh', callback_data: 'status' },
+            { text: '⏩ Skip Delay', callback_data: 'worker_skip' }
+          ],
+          [
+            { text: '🌐 Change Mode', callback_data: 'browser_modes_menu' },
+            { text: '🔀 Sites & Routing', callback_data: 'provider_menu' }
+          ],
           [{ text: '🏠 Main Menu', callback_data: 'main_menu' }]
         ]);
         break;
@@ -2176,6 +2296,11 @@ The .env file will be updated automatically.</i>`,
 
       case '/settings':
         await this.sendMessageWithKeyboard(this.getSettingsText(), this.getSettingsKeyboard());
+        break;
+
+      case '/mode':
+      case '/proxymode':
+        await this.sendMessageWithKeyboard(this.getBrowserModesMenuText(), this.getBrowserModesMenuKeyboard());
         break;
 
       case '/proxy':
@@ -2722,6 +2847,7 @@ The .env file will be updated automatically.</i>`,
         content += `\n${key}=${value}\n`;
       }
       fs.writeFileSync(ENV_FILE, content, 'utf8');
+      process.env[key] = String(value);
     } catch (e) {
       console.error(`[TG Bot] Failed to update env ${key}:`, e.message);
     }

@@ -61,3 +61,15 @@ https://ouo.io/A0eb4O
 # CPMLink (cpmlink.co / cpmlink.pro)
 # ==========================================
 https://cpmlink.co/5pWEwu
+
+# ==========================================
+# ShrtFly / ShrtSlug (shrtslug.biz / shrtfly.com)
+# ==========================================
+https://shrtslug.biz/957D5
+https://shrtslug.biz/957D7
+https://shrtslug.biz/94SDz
+https://shrtslug.biz/957nx
+https://shrtslug.biz/957D3
+
+
+https://droplink.co/YoTCH

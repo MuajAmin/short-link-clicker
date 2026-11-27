@@ -553,10 +553,10 @@ async function _expandShrinkmeOnce(shortlinkUrl, options = {}, attempt = 1) {
   let proxyConfig = (attempt === 1) ? options.proxy : null;
 
   if (!proxyConfig) {
-    if (engine === 'rainproxy') {
-      proxyConfig = providerManager.getRainProxyConfig(options.country || 'US');
+    if (engine === 'rainproxy' || engine === 'rainproxy_worldwide') {
+      proxyConfig = providerManager.getRainProxyConfig(options.country || null, engine);
       if (proxyConfig) {
-        log(`[ShrinkMe] ⚡ Using dedicated US residential proxy: ${proxyConfig.source} (Session: ${proxyConfig.sessionId})`);
+        log(`[ShrinkMe] ⚡ Using dedicated ${proxyConfig.source} proxy (Session: ${proxyConfig.sessionId}, Country: ${proxyConfig.country})`);
       }
     } else if (engine === 'bright_isp') {
       // Attempt 1: Validate with requested country (Fast screening)
@@ -579,8 +579,8 @@ async function _expandShrinkmeOnce(shortlinkUrl, options = {}, attempt = 1) {
 
     // Safety fallback if selected engine did not yield a config
     if (!proxyConfig) {
-      if (engine === 'rainproxy') {
-        proxyConfig = providerManager.getRainProxyConfig(options.country || 'US') || getProxy(null, slotId, excludeAccountIds);
+      if (engine === 'rainproxy' || engine === 'rainproxy_worldwide') {
+        proxyConfig = providerManager.getRainProxyConfig(options.country || null, engine) || getProxy(null, slotId, excludeAccountIds);
       } else {
         const fileProxy = getProxy(null, slotId, excludeAccountIds);
         if (fileProxy && fileProxy.proxy) {

@@ -43,7 +43,8 @@ To bypass this restriction, all external traffic on custom ports is routed throu
 │ Destination Services:                                  │
 │  - brd.superproxy.io:9222    (Bright Data SBR CDP)     │
 │  - brd.superproxy.io:22225   (Bright Data ISP Proxy)   │
-│  - resi-bridge-us.rainproxy.io:2222 (RainProxy SOCKS5) │
+│  - resi-bridge-us.rainproxy.io:2222 (RainProxy US SOCKS5)    │
+│  - resi-bridge-us.rainproxy.io:3333 (RainProxy WW SOCKS5/HTTP)│
 └────────────────────────────────────────────────────────┘
 ```
 
@@ -63,6 +64,7 @@ To bypass this restriction, all external traffic on custom ports is routed throu
 | `127.0.0.1:9222` | `brd.superproxy.io:9222` | WSS / CDP | Bright Data Scraping Browser API |
 | `127.0.0.1:22225` | `brd.superproxy.io:22225` | HTTP Proxy | Bright Data Static ISP Proxy Pool |
 | `127.0.0.1:2222` | `resi-bridge-us.rainproxy.io:2222` | SOCKS5 Proxy | RainProxy US Residential Proxy |
+| `127.0.0.1:3333` | `resi-bridge-us.rainproxy.io:3333` | SOCKS5/HTTP Proxy | RainProxy Worldwide Residential Proxy |
 
 ---
 
@@ -82,6 +84,7 @@ Edit `/usr/local/bin/brightdata-tunnel.sh`:
   -L 127.0.0.1:9222:brd.superproxy.io:9222 \
   -L 127.0.0.1:22225:brd.superproxy.io:22225 \
   -L 127.0.0.1:2222:resi-bridge-us.rainproxy.io:2222 \
+  -L 127.0.0.1:3333:resi-bridge-us.rainproxy.io:3333 \
   -L 127.0.0.1:5555:new-proxy.com:5555 \
   "${SSH_USER}@${SSH_HOST}"
 ```
